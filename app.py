@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
+from datetime import datetime
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 
 import streamlit as st
 from PIL import Image
@@ -68,8 +70,39 @@ st.markdown(
 )
 
 
-def _file_signature(file_name: str, payload: bytes) -> str:
-    return f"{file_name}:{sha256(payload).hexdigest()}"
+def _file_signature(payload: bytes) -> str:
+    # Content identity keeps single and batch records deduplicated.
+    return sha256(payload).hexdigest()
+
+
+def _timestamp() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _record_prediction(
+    content_key: str,
+    file_name: str,
+    prediction: Prediction,
+    timestamp: str | None = None,
+) -> None:
+    history: list[dict[str, object]] = st.session_state.setdefault("foam_inspection_history", [])
+    if any(row.get("content_key") == content_key for row in history):
+        return
+    history.insert(0, {
+        "content_key": content_key,
+        "filename": file_name,
+        "predicted_class": prediction.class_name,
+        "confidence": prediction.confidence,
+        "timestamp": timestamp or _timestamp(),
+    })
+
+
+def _csv_text(rows: list[dict[str, object]], columns: list[str]) -> str:
+    buffer = StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
 
 
 def _indicator(label: str, active: bool, side: str) -> None:
@@ -123,7 +156,7 @@ with upload_col:
         signature: str | None = None
         if uploaded_file is not None:
             image_bytes = uploaded_file.getvalue()
-            signature = _file_signature(uploaded_file.name, image_bytes)
+            signature = _file_signature(image_bytes)
             try:
                 with Image.open(BytesIO(image_bytes)) as opened:
                     image = opened.copy()
@@ -150,6 +183,7 @@ with result_col:
                 try:
                     prediction = predict_image(image)
                     st.session_state["foam_inspection_result"] = (signature, prediction)
+                    _record_prediction(signature, uploaded_file.name, prediction)
                 except ClassificationError as exc:
                     st.session_state.pop("foam_inspection_result", None)
                     st.error(f"Classification could not be completed: {exc}")
@@ -246,11 +280,29 @@ if run_batch and batch_inputs:
                     }
         progress.progress(position / total_to_process, text=f"Processed {position} of {total_to_process}")
 
+    # Recording is idempotent, including when the batch result was cached from
+    # an earlier run or the operator clicks the batch button again.
+    for content_key, item in batch_results.items():
+        if content_key not in batch_inputs:
+            continue
+        prediction = item.get("prediction")
+        if isinstance(prediction, Prediction):
+            _record_prediction(
+                content_key,
+                str(item.get("file_name", batch_inputs[content_key][0])),
+                prediction,
+                str(item.get("timestamp") or _timestamp()),
+            )
+
 visible_results = [
     (content_key, batch_results[content_key])
     for content_key in batch_inputs
     if content_key in batch_results
 ]
+for content_key, item in visible_results:
+    if not item.get("timestamp"):
+        item["timestamp"] = _timestamp()
+
 if visible_results:
     classified = [
         item for _, item in visible_results
@@ -265,6 +317,28 @@ if visible_results:
     metric_cols[2].metric("LH predictions", lh_count)
     metric_cols[3].metric("RH predictions", rh_count)
     metric_cols[4].metric("Image failures", failed_count)
+
+    batch_csv_rows = []
+    for _, item in visible_results:
+        prediction = item.get("prediction")
+        batch_csv_rows.append({
+            "filename": item.get("file_name", ""),
+            "predicted_class": prediction.class_name if isinstance(prediction, Prediction) else "",
+            "confidence": prediction.confidence if isinstance(prediction, Prediction) else "",
+            "timestamp": item.get("timestamp", ""),
+            "status": "classified" if isinstance(prediction, Prediction) else "failed",
+            "error": item.get("error", "") or "",
+        })
+    st.download_button(
+        "Export batch results as CSV",
+        data=_csv_text(
+            batch_csv_rows,
+            ["filename", "predicted_class", "confidence", "timestamp", "status", "error"],
+        ),
+        file_name="foam_batch_results.csv",
+        mime="text/csv",
+        key="foam_batch_csv",
+    )
 
     for start in range(0, len(visible_results), 2):
         card_cols = st.columns(2, gap="medium")
@@ -288,3 +362,74 @@ if visible_results:
                         st.error(f"Classification failed: {item.get('error', 'Unknown error')}")
 
     st.caption("Batch results are RH/LH classifications only; no acceptance or quality decision is made.")
+
+st.markdown("<br>", unsafe_allow_html=True)
+st.markdown('<div class="section-kicker">04 &nbsp; Inspection history</div>', unsafe_allow_html=True)
+st.markdown("### Session inspection report")
+history: list[dict[str, object]] = st.session_state.setdefault("foam_inspection_history", [])
+history_lh = sum(row["predicted_class"] == "LH" for row in history)
+history_rh = sum(row["predicted_class"] == "RH" for row in history)
+average_confidence = (
+    sum(float(row["confidence"]) for row in history) / len(history)
+    if history else 0.0
+)
+summary_cols = st.columns(4)
+summary_cols[0].metric("Total images inspected", len(history))
+summary_cols[1].metric("LH predictions", history_lh)
+summary_cols[2].metric("RH predictions", history_rh)
+summary_cols[3].metric("Average confidence", f"{average_confidence:.1%}")
+
+history_csv_rows = [
+    {
+        "filename": row["filename"],
+        "predicted_class": row["predicted_class"],
+        "confidence": row["confidence"],
+        "timestamp": row["timestamp"],
+    }
+    for row in history
+]
+history_actions = st.columns([1, 1, 3])
+with history_actions[0]:
+    st.download_button(
+        "Export history CSV",
+        data=_csv_text(history_csv_rows, ["filename", "predicted_class", "confidence", "timestamp"]),
+        file_name="foam_inspection_history.csv",
+        mime="text/csv",
+        disabled=not history,
+        key="foam_history_csv",
+    )
+with history_actions[1]:
+    if st.button("Clear history…", disabled=not history, key="foam_clear_history"):
+        st.session_state["foam_confirm_clear_history"] = True
+
+if st.session_state.get("foam_confirm_clear_history"):
+    st.warning("Clear all inspection history for this Streamlit session? This cannot be undone.")
+    confirm_cols = st.columns([1, 1, 4])
+    with confirm_cols[0]:
+        if st.button("Confirm clear", type="primary", key="foam_confirm_clear_history_button"):
+            st.session_state["foam_inspection_history"] = []
+            st.session_state["foam_confirm_clear_history"] = False
+            st.rerun()
+    with confirm_cols[1]:
+        if st.button("Cancel", key="foam_cancel_clear_history"):
+            st.session_state["foam_confirm_clear_history"] = False
+            st.rerun()
+
+if history:
+    st.dataframe(
+        [
+            {
+                "Timestamp": row["timestamp"],
+                "Image filename": row["filename"],
+                "Predicted class": row["predicted_class"],
+                "Confidence": f"{float(row['confidence']):.1%}",
+            }
+            for row in history
+        ],
+        use_container_width=True,
+        hide_index=True,
+    )
+else:
+    st.info("No inspections recorded in this session yet.")
+
+st.caption("History is session-only. Uploaded image contents are not copied into the history records.")
