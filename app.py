@@ -6,7 +6,7 @@ from hashlib import sha256
 from io import BytesIO
 
 import streamlit as st
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from model.classifier import ClassificationError, Prediction, predict_image
 
@@ -128,7 +128,7 @@ with upload_col:
                 with Image.open(BytesIO(image_bytes)) as opened:
                     image = opened.copy()
                 st.image(image, caption=uploaded_file.name, use_container_width=True)
-            except (UnidentifiedImageError, OSError, ValueError):
+            except Exception:
                 st.error("This file could not be read as an image. Choose a valid image and try again.")
         else:
             st.markdown(
@@ -141,7 +141,7 @@ with upload_col:
             use_container_width=True,
             disabled=image is None,
         )
-        
+
 with result_col:
     with st.container(border=True):
         st.markdown('<div class="section-kicker">02 &nbsp; Classification result</div>', unsafe_allow_html=True)
@@ -173,3 +173,118 @@ with result_col:
 
 st.markdown("<br>", unsafe_allow_html=True)
 st.caption("Classification output only · No accept / reject or quality decision is generated")
+
+st.markdown("<br>", unsafe_allow_html=True)
+st.markdown('<div class="section-kicker">03 &nbsp; Batch classification</div>', unsafe_allow_html=True)
+st.markdown("### Classify multiple components")
+st.caption("Upload JPG, JPEG, or PNG files to classify them together. Each image is processed independently.")
+
+batch_files = st.file_uploader(
+    "Upload batch images",
+    type=["jpg", "jpeg", "png"],
+    accept_multiple_files=True,
+    key="foam_batch_uploader",
+    help="Select one or more JPG, JPEG, or PNG images.",
+)
+
+# Content hashes make batch processing idempotent across Streamlit reruns and
+# also recognize the same image if it is uploaded again under another name.
+batch_inputs: dict[str, tuple[str, bytes]] = {}
+duplicate_uploads = 0
+for batch_file in batch_files or []:
+    payload = batch_file.getvalue()
+    content_key = sha256(payload).hexdigest()
+    if content_key in batch_inputs:
+        duplicate_uploads += 1
+    else:
+        batch_inputs[content_key] = (batch_file.name, payload)
+
+if duplicate_uploads:
+    st.info(f"Skipped {duplicate_uploads} duplicate image upload(s) in this batch.")
+
+batch_results: dict[str, dict[str, object]] = st.session_state.setdefault("foam_batch_results", {})
+run_batch = st.button(
+    "Classify Batch",
+    type="primary",
+    disabled=not batch_inputs,
+    key="foam_run_batch",
+)
+
+if run_batch and batch_inputs:
+    progress = st.progress(0, text="Preparing batch…")
+    total_to_process = len(batch_inputs)
+    for position, (content_key, (file_name, payload)) in enumerate(batch_inputs.items(), start=1):
+        if content_key not in batch_results:
+            try:
+                with Image.open(BytesIO(payload)) as opened:
+                    batch_image = opened.copy()
+            except Exception as exc:
+                batch_results[content_key] = {
+                    "file_name": file_name,
+                    "prediction": None,
+                    "error": f"Image could not be read: {type(exc).__name__}",
+                }
+            else:
+                try:
+                    prediction = predict_image(batch_image)
+                    batch_results[content_key] = {
+                        "file_name": file_name,
+                        "prediction": prediction,
+                        "error": None,
+                    }
+                except ClassificationError as exc:
+                    batch_results[content_key] = {
+                        "file_name": file_name,
+                        "prediction": None,
+                        "error": str(exc),
+                    }
+                except Exception:
+                    batch_results[content_key] = {
+                        "file_name": file_name,
+                        "prediction": None,
+                        "error": "Unexpected inference error for this image.",
+                    }
+        progress.progress(position / total_to_process, text=f"Processed {position} of {total_to_process}")
+
+visible_results = [
+    (content_key, batch_results[content_key])
+    for content_key in batch_inputs
+    if content_key in batch_results
+]
+if visible_results:
+    classified = [
+        item for _, item in visible_results
+        if isinstance(item.get("prediction"), Prediction)
+    ]
+    lh_count = sum(item["prediction"].class_name == "LH" for item in classified)
+    rh_count = sum(item["prediction"].class_name == "RH" for item in classified)
+    failed_count = sum(item.get("error") is not None for _, item in visible_results)
+    metric_cols = st.columns(5)
+    metric_cols[0].metric("Images submitted", len(batch_inputs))
+    metric_cols[1].metric("Images processed", len(visible_results))
+    metric_cols[2].metric("LH predictions", lh_count)
+    metric_cols[3].metric("RH predictions", rh_count)
+    metric_cols[4].metric("Image failures", failed_count)
+
+    for start in range(0, len(visible_results), 2):
+        card_cols = st.columns(2, gap="medium")
+        for column, (content_key, item) in zip(card_cols, visible_results[start:start + 2]):
+            with column:
+                with st.container(border=True):
+                    file_name = str(item["file_name"])
+                    st.markdown(f"**{file_name}**")
+                    try:
+                        with Image.open(BytesIO(batch_inputs[content_key][1])) as opened:
+                            preview = opened.copy()
+                        st.image(preview, use_container_width=True)
+                    except Exception:
+                        st.warning("Preview is unavailable for this file.")
+
+                    prediction = item.get("prediction")
+                    if isinstance(prediction, Prediction):
+                        st.markdown(f"### {prediction.class_name}")
+                        st.write(f"Confidence: **{prediction.confidence:.1%}**")
+                    else:
+                        st.error(f"Classification failed: {item.get('error', 'Unknown error')}")
+
+    st.caption("Batch results are RH/LH classifications only; no acceptance or quality decision is made.")
