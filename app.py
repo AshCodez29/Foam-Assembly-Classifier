@@ -146,12 +146,35 @@ upload_col, result_col = st.columns([1.08, 0.92], gap="large")
 with upload_col:
     with st.container(border=True):
         st.markdown('<div class="section-kicker">01 &nbsp; Image input</div>', unsafe_allow_html=True)
-        uploaded_file = st.file_uploader(
-            "Upload one component image",
-            type=["jpg", "jpeg", "png", "bmp", "webp"],
-            accept_multiple_files=False,
-            help="Supported formats: JPG, PNG, BMP, and WEBP.",
+        acquisition_mode = st.radio(
+            "Image source",
+            ["File upload", "Camera capture"],
+            horizontal=True,
+            key="foam_image_source",
         )
+        uploaded_file = None
+        if acquisition_mode == "Camera capture":
+            st.caption("Capture one still image using a camera connected to this browser.")
+            try:
+                uploaded_file = st.camera_input(
+                    "Capture component image",
+                    key="foam_camera_capture",
+                )
+            except Exception:
+                st.error(
+                    "Camera is unavailable or access was denied. Allow camera access in your browser, "
+                    "or switch to File upload."
+                )
+            if uploaded_file is None:
+                st.info("Allow camera access and capture a still image, or switch to File upload.")
+        else:
+            uploaded_file = st.file_uploader(
+                "Upload one component image",
+                type=["jpg", "jpeg", "png", "bmp", "webp"],
+                accept_multiple_files=False,
+                help="Supported formats: JPG, PNG, BMP, and WEBP.",
+            )
+
         image: Image.Image | None = None
         signature: str | None = None
         if uploaded_file is not None:
@@ -160,7 +183,8 @@ with upload_col:
             try:
                 with Image.open(BytesIO(image_bytes)) as opened:
                     image = opened.copy()
-                st.image(image, caption=uploaded_file.name, use_container_width=True)
+                image_name = getattr(uploaded_file, "name", "") or "Camera capture"
+                st.image(image, caption=image_name, use_container_width=True)
             except Exception:
                 st.error("This file could not be read as an image. Choose a valid image and try again.")
         else:
@@ -183,7 +207,7 @@ with result_col:
                 try:
                     prediction = predict_image(image)
                     st.session_state["foam_inspection_result"] = (signature, prediction)
-                    _record_prediction(signature, uploaded_file.name, prediction)
+                    _record_prediction(signature, image_name, prediction)
                 except ClassificationError as exc:
                     st.session_state.pop("foam_inspection_result", None)
                     st.error(f"Classification could not be completed: {exc}")
