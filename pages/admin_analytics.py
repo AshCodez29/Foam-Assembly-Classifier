@@ -12,7 +12,21 @@ render_header(
     "NO RECORDS",
     "neutral",
 )
-st.write("")
+
+toolbar_left, toolbar_right = st.columns([4, 1], vertical_alignment="center")
+with toolbar_left:
+    st.caption("REPORTING PERIOD")
+    st.segmented_control(
+        "Reporting period",
+        ["Daily", "Monthly", "Yearly"],
+        default="Monthly",
+        disabled=True,
+        label_visibility="collapsed",
+        key="analytics_period_placeholder",
+    )
+with toolbar_right:
+    st.write("")
+    st.button("Export report", disabled=True, use_container_width=True)
 
 metric_cols = st.columns(4)
 for column, label in zip(metric_cols, ["Components inspected", "OK components", "NOT OK components", "Verified accuracy"]):
