@@ -1,15 +1,16 @@
-"""Single-image operator interface for RH/LH foam classification."""
+"""Streamlit operator dashboard for RH/LH foam classification."""
 
 from __future__ import annotations
 
 import csv
 from datetime import datetime
 from hashlib import sha256
-from io import BytesIO, StringIO
+from io import StringIO
 
 import streamlit as st
 from PIL import Image
 
+from inspection.image_io import open_image_bytes
 from model.classifier import ClassificationError, Prediction, predict_image
 
 
@@ -181,7 +182,7 @@ with upload_col:
             image_bytes = uploaded_file.getvalue()
             signature = _file_signature(image_bytes)
             try:
-                with Image.open(BytesIO(image_bytes)) as opened:
+                with open_image_bytes(image_bytes) as opened:
                     image = opened.copy()
                 image_name = getattr(uploaded_file, "name", "") or "Camera capture"
                 st.image(image, caption=image_name, use_container_width=True)
@@ -274,7 +275,7 @@ if run_batch and batch_inputs:
     for position, (content_key, (file_name, payload)) in enumerate(batch_inputs.items(), start=1):
         if content_key not in batch_results:
             try:
-                with Image.open(BytesIO(payload)) as opened:
+                with open_image_bytes(payload) as opened:
                     batch_image = opened.copy()
             except Exception as exc:
                 batch_results[content_key] = {
@@ -372,7 +373,7 @@ if visible_results:
                     file_name = str(item["file_name"])
                     st.markdown(f"**{file_name}**")
                     try:
-                        with Image.open(BytesIO(batch_inputs[content_key][1])) as opened:
+                        with open_image_bytes(batch_inputs[content_key][1]) as opened:
                             preview = opened.copy()
                         st.image(preview, use_container_width=True)
                     except Exception:
