@@ -20,7 +20,6 @@ with toolbar_left:
         "Reporting period",
         ["Daily", "Monthly", "Yearly"],
         default="Monthly",
-        disabled=True,
         label_visibility="collapsed",
         key="analytics_period_placeholder",
     )

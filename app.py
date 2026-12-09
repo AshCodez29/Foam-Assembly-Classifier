@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from ui.components import render_sidebar
+from ui.components import render_sidebar, render_topbar
 from ui.theme import apply_theme
 
 
@@ -12,7 +12,7 @@ st.set_page_config(
     page_title="Foam Vision | Inspection System",
     page_icon="◈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 apply_theme()
@@ -27,4 +27,5 @@ pages = {
 
 current_page = st.navigation(pages, position="sidebar")
 render_sidebar()
+render_topbar(current_page.title)
 current_page.run()

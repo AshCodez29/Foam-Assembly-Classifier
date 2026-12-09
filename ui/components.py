@@ -26,12 +26,24 @@ def render_sidebar() -> None:
         st.markdown("<br>", unsafe_allow_html=True)
         st.markdown('<div class="side-label">System status</div>', unsafe_allow_html=True)
         st.markdown(
-            '<div class="side-status">● &nbsp; Interface available<br>'
-            '<span style="color:#e4ae54">●</span> &nbsp; Quality model pending</div>',
+            '<div class="side-status"><span class="side-indicator ready"></span>Interface available<br>'
+            '<span class="side-indicator pending"></span>Quality model pending</div>',
             unsafe_allow_html=True,
         )
         st.divider()
         st.caption("Camera stations · 01 / 02")
+
+
+def render_topbar(page_title: str) -> None:
+    """Render the compact breadcrumb and utility row used across pages."""
+    st.markdown(
+        '<div class="dashboard-topbar"><div class="breadcrumb">Operations '
+        f'<span>›</span><strong>{page_title}</strong></div>'
+        '<div class="topbar-tools"><span class="topbar-search">⌕ &nbsp; Search inspections</span>'
+        '<span class="topbar-icon" aria-label="Notifications unavailable">◉</span>'
+        '<span class="topbar-avatar" aria-label="Inspection operator">•</span></div></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def render_header(eyebrow: str, title: str, description: str, status: str, tone: str = "ready") -> None:
