@@ -1,0 +1,1 @@
+"""Quality classification service boundary."""

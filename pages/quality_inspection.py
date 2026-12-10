@@ -1,24 +1,301 @@
-"""Quality inspection page shell while the quality model is pending."""
+"""Camera 2 quality-inspection frontend with safe pending-model behavior."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from hashlib import sha256
+from math import isfinite
+from uuid import uuid4
 
 import streamlit as st
+from PIL import Image, ImageOps, UnidentifiedImageError
 
-from ui.components import render_header, render_placeholder
+from inspection.image_io import open_image_bytes
+from quality.service import (
+    QualityInferenceError,
+    QualityModelPending,
+    QualityPrediction,
+    minimum_quality_confidence,
+    predict_quality,
+    quality_model_status,
+)
+from ui.components import render_header, render_placeholder, render_status
+
+
+SUPPORTED_FORMATS = {"JPEG", "PNG", "BMP", "WEBP"}
+SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "bmp", "webp"]
+
+
+def _decode_image(payload: bytes) -> tuple[Image.Image | None, tuple[int, int] | None, str | None]:
+    """Validate image content and decode an orientation-corrected RGB preview."""
+    if not payload:
+        return None, None, "The selected file is empty."
+    try:
+        with open_image_bytes(payload) as probe:
+            image_format = (probe.format or "").upper()
+            probe.verify()
+        if image_format not in SUPPORTED_FORMATS:
+            return None, None, "This image format is not supported. Use JPG, PNG, BMP, or WEBP."
+        with open_image_bytes(payload) as source:
+            if source.width <= 0 or source.height <= 0:
+                return None, None, "The image dimensions are invalid."
+            preview = ImageOps.exif_transpose(source).convert("RGB")
+        return preview, preview.size, None
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return None, None, "This file could not be decoded as a valid image. Choose another file."
+    except Exception:
+        return None, None, "Image validation failed. Choose another image file."
+
+
+def _new_inspection(
+    payload: bytes,
+    file_name: str,
+    image_source: str,
+    environment: str,
+    identity: str,
+) -> dict[str, object]:
+    """Create or retrieve a stable session record for the current input item."""
+    identity_to_id: dict[str, str] = st.session_state.setdefault("quality_identity_to_id", {})
+    inspections: dict[str, dict[str, object]] = st.session_state.setdefault("quality_inspections", {})
+    inspection_id = identity_to_id.get(identity)
+    if inspection_id is None:
+        inspection_id = f"QI-{uuid4().hex[:12].upper()}"
+        identity_to_id[identity] = inspection_id
+        inspections[inspection_id] = {
+            "inspection_id": inspection_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "image_name": file_name,
+            "image_source": image_source,
+            "inspection_environment": environment,
+            "quality_result": None,
+            "confidence": None,
+            "inference_time_ms": None,
+            "final_status": "HOLD",
+            "model_status": quality_model_status(),
+            "error": None,
+        }
+    record = inspections[inspection_id]
+    record["image_bytes"] = payload
+    record["image_name"] = file_name
+    record["image_source"] = image_source
+    record["inspection_environment"] = environment
+
+    preview, dimensions, validation_error = _decode_image(payload)
+    record["image_dimensions"] = dimensions
+    record["validation_error"] = validation_error
+    if validation_error:
+        record["final_status"] = "HOLD"
+        record["error"] = validation_error
+        return record
+
+    record["error"] = None
+    if record.get("quality_result") is None:
+        try:
+            prediction = predict_quality(preview)
+            record.update(_apply_prediction(prediction))
+        except QualityModelPending as exc:
+            record["model_status"] = quality_model_status()
+            record["final_status"] = "HOLD"
+            record["error"] = str(exc)
+        except QualityInferenceError as exc:
+            record["model_status"] = "Error"
+            record["final_status"] = "HOLD"
+            record["error"] = str(exc)
+        except Exception:
+            record["model_status"] = "Error"
+            record["final_status"] = "HOLD"
+            record["error"] = "Unexpected quality-model error."
+    return record
+
+
+def _apply_prediction(prediction: QualityPrediction) -> dict[str, object]:
+    """Map a future model output to a safe workflow state."""
+    result = prediction.quality_result.strip().upper()
+    confidence = float(prediction.confidence)
+    inference_time = float(prediction.inference_time_ms)
+    if (
+        result not in {"OK", "NOT OK"}
+        or not isfinite(confidence)
+        or not 0.0 <= confidence <= 1.0
+        or not isfinite(inference_time)
+        or inference_time < 0
+    ):
+        return {
+            "quality_result": None,
+            "confidence": None,
+            "inference_time_ms": None,
+            "final_status": "HOLD",
+            "model_status": "Error",
+            "error": "The quality model returned an invalid result.",
+        }
+    final_status = "HOLD" if confidence < minimum_quality_confidence() else ("REJECT" if result == "NOT OK" else "PROCEED")
+    return {
+        "quality_result": result,
+        "confidence": confidence,
+        "inference_time_ms": inference_time,
+        "final_status": final_status,
+        "model_status": "Ready",
+        "error": None,
+    }
+
+
+def _record_identity(image_source: str, file_name: str, payload: bytes, position: int, environment: str) -> str:
+    digest = sha256(payload).hexdigest()
+    return f"{environment}:{image_source}:{position}:{file_name}:{digest}"
+
+
+def _proceed_to_classification(record: dict[str, object]) -> None:
+    """Transfer the exact validated image and inspection metadata to Page 3."""
+    st.session_state["active_quality_inspection"] = {
+        "inspection_id": record["inspection_id"],
+        "timestamp": record["timestamp"],
+        "image_name": record["image_name"],
+        "image_bytes": record["image_bytes"],
+        "image_source": record["image_source"],
+        "inspection_environment": record["inspection_environment"],
+        "quality_result": record["quality_result"],
+        "confidence": record["confidence"],
+    }
+    st.switch_page("pages/component_classification.py")
+
+
+def _render_inspection(record: dict[str, object], preview: Image.Image | None) -> None:
+    """Render a single independent inspection record and its safe decision state."""
+    with st.container(border=True):
+        preview_col, detail_col = st.columns([1.05, .95], gap="large")
+        with preview_col:
+            st.markdown("**Image preview**")
+            if preview is not None:
+                width, height = record["image_dimensions"]
+                st.image(preview, caption=f"{record['image_name']} · {width} × {height}", use_container_width=True)
+            else:
+                st.warning(f"{record['image_name']}: {record.get('validation_error')}")
+        with detail_col:
+            st.markdown("**Inspection details**")
+            st.write("Inspection ID", f"`{record['inspection_id']}`")
+            st.write("Timestamp", str(record["timestamp"]))
+            st.write("Image source", f"{record['image_source']} · {record['inspection_environment']}")
+            status_label = str(record.get("final_status", "HOLD"))
+            status_tone = "ready" if status_label == "PROCEED" else ("neutral" if status_label == "REJECT" else "pending")
+            render_status(status_label, status_tone)
+
+            st.markdown("**Quality result**")
+            result = record.get("quality_result")
+            if result == "NOT OK":
+                st.error("REJECT · NOT OK", icon="⛔")
+            elif result == "OK" and status_label == "PROCEED":
+                st.success("OK · eligible to proceed", icon="✅")
+            elif result == "OK":
+                st.warning("OK prediction held for review", icon="⚠️")
+            else:
+                st.markdown("### Pending")
+            metric_cols = st.columns(2)
+            confidence = record.get("confidence")
+            inference_time = record.get("inference_time_ms")
+            metric_cols[0].metric("Confidence", f"{confidence:.1%}" if confidence is not None else "—")
+            metric_cols[1].metric("Inference time", f"{inference_time:.1f} ms" if inference_time is not None else "—")
+            st.caption(f"Quality model: {record.get('model_status', 'Pending Integration')}")
+            if record.get("validation_error"):
+                st.error(str(record["validation_error"]))
+            elif record.get("error"):
+                st.info(str(record["error"]), icon="ℹ️")
+
+        can_proceed = (
+            preview is not None
+            and record.get("quality_result") == "OK"
+            and record.get("final_status") == "PROCEED"
+            and record.get("confidence") is not None
+            and float(record["confidence"]) >= minimum_quality_confidence()
+        )
+        if st.button(
+            "Proceed to Component Classification",
+            type="primary",
+            disabled=not can_proceed,
+            key=f"proceed_{record['inspection_id']}",
+            use_container_width=True,
+        ):
+            _proceed_to_classification(record)
 
 
 render_header(
     "Camera station 02",
     "Quality Inspection",
-    "Quality inspection workspace for incoming foam component images.",
-    "MODEL PENDING",
+    "Validate foam-part quality before sending an accepted component to classification.",
+    "PENDING INTEGRATION",
     "pending",
 )
+st.info(
+    "The OK / NOT OK model has not been trained or connected. No quality predictions are generated; each image remains on HOLD until a valid model result exists.",
+    icon="ℹ️",
+)
 
-left, right = st.columns([1.1, .9], gap="large")
-with left:
-    st.subheader("Image acquisition")
-    render_placeholder("Inspection interface ready", "Image upload and camera capture will be connected in a later stage.", 320)
-with right:
-    st.subheader("Quality result")
-    render_placeholder("Quality model not trained", "No OK / NOT OK prediction is available. Continuation remains unavailable.", 320)
+input_col, context_col = st.columns([1.4, .8], gap="large")
+with input_col:
+    with st.container(border=True):
+        st.markdown("**Image acquisition · Camera 2**")
+        input_mode = st.radio(
+            "Input selection",
+            ["Single image upload", "Batch image upload", "Camera capture"],
+            horizontal=True,
+            key="quality_input_mode",
+        )
+        inspection_environment = st.radio(
+            "Inspection environment",
+            ["Test", "Production"],
+            horizontal=True,
+            index=0,
+            key="quality_environment",
+            help="Uploads default to Test. Select Production only for an intended production inspection.",
+        )
+        payloads: list[tuple[str, bytes, int]] = []
+        if input_mode == "Single image upload":
+            uploaded = st.file_uploader(
+                "Choose one image",
+                type=SUPPORTED_EXTENSIONS,
+                accept_multiple_files=False,
+                key="quality_single_upload",
+            )
+            if uploaded is not None:
+                payloads.append((uploaded.name, uploaded.getvalue(), 0))
+        elif input_mode == "Batch image upload":
+            uploaded_files = st.file_uploader(
+                "Choose multiple images",
+                type=SUPPORTED_EXTENSIONS,
+                accept_multiple_files=True,
+                key="quality_batch_upload",
+                help="Each file receives its own inspection ID and independent status.",
+            )
+            for index, uploaded in enumerate(uploaded_files or []):
+                payloads.append((uploaded.name, uploaded.getvalue(), index))
+        else:
+            camera_capture = st.camera_input("Capture a Camera 2 image", key="quality_camera_capture")
+            if camera_capture is not None:
+                payloads.append(("camera-capture.jpg", camera_capture.getvalue(), 0))
 
-st.info("The OK / NOT OK model has not been trained or connected. This page does not generate predictions.", icon="ℹ️")
+with context_col:
+    with st.container(border=True):
+        st.markdown("**Inspection panel**")
+        st.write("Camera 2 status", "Image received" if payloads else "Awaiting image")
+        st.write("Quality model status", "Pending Integration")
+        st.write("Minimum confidence", f"{minimum_quality_confidence():.0%}")
+        st.caption("Session records are held in memory. Uploads are tagged Test by default; set Production explicitly when appropriate.")
+
+if not payloads:
+    render_placeholder(
+        "Ready for image input",
+        "Upload a supported image or capture a Camera 2 still. Results remain pending until the quality model is connected.",
+        200,
+    )
+else:
+    for file_name, payload, position in payloads:
+        image_source = {
+            "Single image upload": "Single image upload",
+            "Batch image upload": "Batch image upload",
+            "Camera capture": "Camera 2 camera capture",
+        }[input_mode]
+        identity = _record_identity(image_source, file_name, payload, position, inspection_environment)
+        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity)
+        preview, _, validation_error = _decode_image(payload)
+        if validation_error:
+            preview = None
+        _render_inspection(record, preview)
