@@ -310,7 +310,7 @@ with context_col:
         st.write("Camera 2 status", "Image received" if payloads else "Awaiting image")
         st.write("Quality model status", "Pending Integration")
         st.write("Minimum confidence", f"{minimum_quality_confidence():.0%}")
-        st.caption("Session records are held in memory. Uploads are tagged Test by default; set Production explicitly when appropriate.")
+        st.caption("Inspection records and image references are saved to the local SQLite store. Uploads are tagged Test by default; select Production only for intended production inspection.")
 
 if not payloads:
     render_placeholder(
