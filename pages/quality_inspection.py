@@ -16,9 +16,8 @@ from inspection.database import (
     create_or_update_inspection,
     update_quality_result,
 )
+from quality.config import BALANCED_THRESHOLD, HIGH_DEFECT_DETECTION_THRESHOLD
 from quality.service import (
-    BALANCED_THRESHOLD,
-    HIGH_DEFECT_DETECTION_THRESHOLD,
     decide_quality,
     initial_threshold_preset,
     QualityInferenceError,

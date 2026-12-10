@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
 
@@ -13,19 +12,7 @@ from quality.config import BALANCED_THRESHOLD, minimum_prediction_confidence
 from quality.exceptions import QualityInferenceError, QualityModelError, QualityModelPending
 from quality.model_loader import load_quality_model
 from quality.preprocessing import evaluation_transform, prepare_image
-
-
-@dataclass(frozen=True)
-class QualityPrediction:
-    quality_result: str
-    decision: str
-    ok_probability: float
-    not_ok_probability: float
-    confidence: float
-    threshold: float
-    minimum_confidence: float
-    inference_time_ms: float
-    model_version: str
+from quality.types import QualityPrediction
 
 
 def decide_quality(

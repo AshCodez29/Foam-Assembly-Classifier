@@ -13,8 +13,21 @@ from quality.config import (
     model_path,
 )
 from quality.exceptions import QualityInferenceError, QualityModelError, QualityModelPending
-from quality.inference import QualityPrediction, decide_quality, predict_quality
-from quality.model_loader import load_quality_model
+from quality.types import QualityPrediction
+
+
+def decide_quality(not_ok_probability: float, *, threshold: float = BALANCED_THRESHOLD, min_confidence: float | None = None) -> tuple[str, str, float]:
+    """Lazily import the inference layer so UI imports stay lightweight."""
+    from quality.inference import decide_quality as _decide_quality
+
+    return _decide_quality(not_ok_probability, threshold=threshold, min_confidence=min_confidence)
+
+
+def predict_quality(image: object, *, threshold: float = BALANCED_THRESHOLD, min_confidence: float | None = None) -> QualityPrediction:
+    """Run the separate quality inference service on demand."""
+    from quality.inference import predict_quality as _predict_quality
+
+    return _predict_quality(image, threshold=threshold, min_confidence=min_confidence)
 
 
 def quality_model_status() -> str:
@@ -27,6 +40,8 @@ def quality_model_status() -> str:
 
 def quality_model_version() -> str:
     """Load the checkpoint through the cached model loader and return its version."""
+    from quality.model_loader import load_quality_model
+
     return load_quality_model().version
 
 
