@@ -102,7 +102,7 @@ def apply_theme() -> None:
             display: grid; place-items: center; width: 1.85rem; height: 1.85rem;
             border-radius: 50%; background: #6347ed; color: white; font-size: .72rem; font-weight: 700;
         }
-        [role="radiogroup"][aria-label="Reporting period"] button[aria-checked="true"] {
+        button[data-variant="segmented_control"][aria-checked="true"] {
             background: var(--blue) !important; border-color: var(--blue) !important; color: #fff !important;
         }
         [data-testid="stSegmentedControl"] { border: 1px solid var(--border); border-radius: 10px; }

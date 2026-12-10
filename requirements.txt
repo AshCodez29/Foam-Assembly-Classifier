@@ -1,3 +1,5 @@
 streamlit>=1.40
 ultralytics>=8.4.192
 Pillow>=10.0
+pandas>=1.5
+altair>=5,<7
