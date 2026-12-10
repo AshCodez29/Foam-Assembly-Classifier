@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Mapping
 
@@ -114,7 +115,8 @@ class FoamClassifier:
 @lru_cache(maxsize=1)
 def get_classifier() -> FoamClassifier:
     """Return one process-cached classifier instance for repeated app calls."""
-    return FoamClassifier()
+    weights_path = os.environ.get("FOAM_LH_RH_WEIGHTS", str(DEFAULT_WEIGHTS))
+    return FoamClassifier(weights_path)
 
 
 def predict_image(image: Image.Image) -> Prediction:
