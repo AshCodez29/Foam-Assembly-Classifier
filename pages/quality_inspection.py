@@ -121,6 +121,7 @@ def _new_inspection(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
+            camera_station="Camera 2",
         )
         record["image_reference"] = saved["image_reference"]
         update_quality_result(

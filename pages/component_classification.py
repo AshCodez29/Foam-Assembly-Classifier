@@ -144,6 +144,7 @@ def _inspect(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
+            camera_station="Camera 1",
         )
         record["image_reference"] = saved["image_reference"]
         effective_quality = quality if quality is not None else saved.get("camera2_quality_prediction")

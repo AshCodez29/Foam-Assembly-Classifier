@@ -60,7 +60,7 @@ def build_component_distribution_chart(records: pd.DataFrame) -> alt.Chart:
         x=alt.X("component_prediction:N", title=None, sort=["LH", "RH"]),
         y=alt.Y("size:Q", title="Components", scale=alt.Scale(zero=True)),
         color=alt.Color("component_prediction:N", legend=None, scale=alt.Scale(
-            domain=["LH", "RH"], range=["#8067ff", "#4ea2ff"]
+            domain=["LH", "RH"], range=["#4ea2ff", "#efad4e"]
         )),
         tooltip=[alt.Tooltip("component_prediction:N", title="Class"), alt.Tooltip("size:Q", title="Components")],
     )
@@ -69,37 +69,46 @@ def build_component_distribution_chart(records: pd.DataFrame) -> alt.Chart:
 def build_rejection_trend_chart(records: pd.DataFrame, period: str) -> alt.Chart:
     data = records.dropna(subset=["timestamp"]).copy()
     data["period"] = _period_bucket(data["timestamp"], period)
-    data["rejections"] = data["quality_result"].eq("NOT OK").astype(int)
-    rejections = data.groupby("period", as_index=False)["rejections"].sum()
-    rejections = rejections.rename(columns={"rejections": "count"}).assign(measure="rejections")
-    defects = data.dropna(subset=["defect_count"]).copy()
-    defects["defect_count"] = pd.to_numeric(defects["defect_count"], errors="coerce")
-    defects = defects.groupby("period", as_index=False)["defect_count"].sum()
-    defects = defects.rename(columns={"defect_count": "count"}).assign(measure="defects")
-    long = pd.concat([rejections, defects], ignore_index=True)
+    data["rejections"] = data["final_status"].eq("REJECT").astype(int)
+    data["holds"] = data["final_status"].eq("HOLD").astype(int)
+    grouped = data.groupby("period", as_index=False)[["rejections", "holds"]].sum()
+    long = grouped.melt("period", var_name="measure", value_name="count")
     return _base_chart(long).mark_line(strokeWidth=2.2, point=True).encode(
         x=alt.X("period:T", title=None),
         y=alt.Y("count:Q", title="Count", scale=alt.Scale(zero=True)),
         color=alt.Color("measure:N", title=None, scale=alt.Scale(
-            domain=["rejections", "defects"], range=["#f05d70", "#efad4e"]
+            domain=["rejections", "holds"], range=["#f05d70", "#efad4e"]
         )),
         tooltip=[alt.Tooltip("period:T", title="Period"), alt.Tooltip("measure:N", title="Measure"), alt.Tooltip("count:Q", title="Count")],
     )
 
 
 def build_inference_time_chart(records: pd.DataFrame, period: str) -> alt.Chart:
-    data = records.dropna(subset=["timestamp", "inference_time_ms"]).copy()
+    time_columns = [column for column in ("camera1_inference_time_ms", "camera2_inference_time_ms") if column in records]
+    if not time_columns:
+        time_columns = ["inference_time_ms"]
+    data = records.dropna(subset=["timestamp"]).copy()
     data["period"] = _period_bucket(data["timestamp"], period)
-    grouped = data.groupby("period", as_index=False)["inference_time_ms"].mean()
-    return _base_chart(grouped).mark_line(color="#4ea2ff", strokeWidth=2.5, point=True).encode(
+    long = data.melt("period", value_vars=time_columns, var_name="camera", value_name="latency_ms").dropna(subset=["latency_ms"])
+    long["camera"] = long["camera"].map({"camera1_inference_time_ms": "Camera 1", "camera2_inference_time_ms": "Camera 2"}).fillna(long["camera"])
+    grouped = long.groupby(["period", "camera"], as_index=False)["latency_ms"].mean()
+    return _base_chart(grouped).mark_line(strokeWidth=2.5, point=True).encode(
         x=alt.X("period:T", title=None),
-        y=alt.Y("inference_time_ms:Q", title="Milliseconds", scale=alt.Scale(zero=True)),
-        tooltip=[alt.Tooltip("period:T", title="Period"), alt.Tooltip("inference_time_ms:Q", title="Average ms", format=".1f")],
+        y=alt.Y("latency_ms:Q", title="Milliseconds", scale=alt.Scale(zero=True)),
+        color=alt.Color("camera:N", title=None, scale=alt.Scale(domain=["Camera 1", "Camera 2"], range=["#4ea2ff", "#efad4e"])),
+        tooltip=[alt.Tooltip("period:T", title="Period"), alt.Tooltip("camera:N", title="Camera"), alt.Tooltip("latency_ms:Q", title="Average ms", format=".1f")],
     )
 
 
 def build_camera_distribution_chart(records: pd.DataFrame) -> alt.Chart:
-    grouped = records.dropna(subset=["camera"]).groupby("camera", as_index=False).size()
+    if {"camera1_inspected", "camera2_inspected"}.issubset(records.columns):
+        camera_rows = pd.concat([
+            records.loc[records["camera1_inspected"].fillna(False), ["inspection_id"]].assign(camera="Camera 1"),
+            records.loc[records["camera2_inspected"].fillna(False), ["inspection_id"]].assign(camera="Camera 2"),
+        ], ignore_index=True)
+        grouped = camera_rows.groupby("camera", as_index=False).size()
+    else:
+        grouped = records.dropna(subset=["camera"]).groupby("camera", as_index=False).size()
     return _base_chart(grouped, 220).mark_bar(cornerRadiusEnd=4, color="#8067ff").encode(
         y=alt.Y("camera:N", title=None, sort="-x"),
         x=alt.X("size:Q", title="Components", scale=alt.Scale(zero=True)),
@@ -115,12 +124,13 @@ def render_chart_card(
     empty_message: str,
     *,
     height: int = 220,
+    available: bool = True,
 ) -> None:
     """Render a chart in a consistent card, with explicit no-record state."""
     with st.container(border=True):
         st.markdown(f"**{title}**")
         st.caption(description)
-        if records.empty:
+        if records.empty or not available:
             render_placeholder("No inspection data", empty_message, height)
         else:
             st.altair_chart(chart_builder(), use_container_width=True)

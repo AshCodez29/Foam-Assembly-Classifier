@@ -63,6 +63,8 @@ def initialize_database() -> None:
         camera1_component_prediction TEXT,
         camera1_confidence REAL,
         camera1_inference_time_ms REAL,
+        camera1_inspected INTEGER NOT NULL DEFAULT 0 CHECK (camera1_inspected IN (0,1)),
+        camera2_inspected INTEGER NOT NULL DEFAULT 0 CHECK (camera2_inspected IN (0,1)),
         ground_truth_quality TEXT,
         ground_truth_component TEXT,
         verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED'
@@ -82,6 +84,19 @@ def initialize_database() -> None:
     try:
         with _connect() as connection:
             connection.executescript(schema)
+            existing_columns = {row["name"] for row in connection.execute("PRAGMA table_info(inspections)")}
+            if "camera1_inspected" not in existing_columns:
+                connection.execute("ALTER TABLE inspections ADD COLUMN camera1_inspected INTEGER NOT NULL DEFAULT 0")
+            if "camera2_inspected" not in existing_columns:
+                connection.execute("ALTER TABLE inspections ADD COLUMN camera2_inspected INTEGER NOT NULL DEFAULT 0")
+            connection.execute(
+                """UPDATE inspections SET camera1_inspected=1
+                WHERE camera1_component_prediction IS NOT NULL OR camera1_inference_time_ms IS NOT NULL"""
+            )
+            connection.execute(
+                """UPDATE inspections SET camera2_inspected=1
+                WHERE camera2_quality_prediction IS NOT NULL OR camera2_inference_time_ms IS NOT NULL"""
+            )
     except sqlite3.Error as exc:
         raise InspectionDatabaseError(f"Could not initialize inspection database: {exc}") from exc
 
@@ -160,6 +175,7 @@ def create_or_update_inspection(
     source_category: str,
     image_bytes: bytes,
     batch_id: str | None = None,
+    camera_station: str | None = None,
     quality_model_version: str | None = None,
     component_model_version: str | None = None,
 ) -> dict[str, Any]:
@@ -169,6 +185,11 @@ def create_or_update_inspection(
     if source_kind == "batch" and not batch_id:
         raise InspectionDatabaseError("Batch inspections must include a batch ID.")
     source_category_value = _source_category(source_category)
+    station = (camera_station or "").strip().lower()
+    if station not in {"", "camera 1", "camera 2"}:
+        raise InspectionDatabaseError("Camera station must be Camera 1, Camera 2, or None.")
+    camera1_inspected = int(station == "camera 1")
+    camera2_inspected = int(station == "camera 2")
     # Empty uploads still receive an inspection row; the empty reference means
     # there is no image file to resolve or preview.
     image_reference = store_image_reference(inspection_id, image_name, image_bytes) if image_bytes else ""
@@ -181,6 +202,8 @@ def create_or_update_inspection(
         source_category_value,
         batch_id,
         image_reference,
+        camera1_inspected,
+        camera2_inspected,
         quality_model_version,
         component_model_version,
         now,
@@ -189,14 +212,16 @@ def create_or_update_inspection(
     sql = """
     INSERT INTO inspections (
         inspection_id,timestamp,image_name,image_source,source_category,batch_id,image_reference,
-        quality_model_version,component_model_version,created_at,updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        camera1_inspected,camera2_inspected,quality_model_version,component_model_version,created_at,updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(inspection_id) DO UPDATE SET
         image_name=excluded.image_name,
         image_source=excluded.image_source,
         source_category=excluded.source_category,
         batch_id=COALESCE(excluded.batch_id, inspections.batch_id),
         image_reference=excluded.image_reference,
+        camera1_inspected=MAX(inspections.camera1_inspected,excluded.camera1_inspected),
+        camera2_inspected=MAX(inspections.camera2_inspected,excluded.camera2_inspected),
         quality_model_version=COALESCE(excluded.quality_model_version, inspections.quality_model_version),
         component_model_version=COALESCE(excluded.component_model_version, inspections.component_model_version),
         updated_at=excluded.updated_at
