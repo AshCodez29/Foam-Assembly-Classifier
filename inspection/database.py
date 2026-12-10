@@ -1,0 +1,396 @@
+"""SQLite persistence for the shared Camera 2 / Camera 1 inspection workflow."""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+from math import isfinite
+from pathlib import Path
+from typing import Any
+from hashlib import sha256
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "inspections.sqlite3"
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+_ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+class InspectionDatabaseError(RuntimeError):
+    """Raised when inspection records cannot be safely persisted or read."""
+
+
+def database_path() -> Path:
+    """Configured SQLite file path; defaults to the project data directory."""
+    return Path(os.environ.get("FOAM_INSPECTION_DB", str(DEFAULT_DATABASE_PATH))).expanduser().resolve()
+
+
+def image_storage_path() -> Path:
+    """Configured image directory, defaulting beside the SQLite database."""
+    configured = os.environ.get("FOAM_INSPECTION_IMAGE_DIR")
+    return Path(configured).expanduser().resolve() if configured else database_path().parent / "inspection_images"
+
+
+def _connect() -> sqlite3.Connection:
+    path = database_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, timeout=15)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+    except (OSError, sqlite3.Error) as exc:
+        raise InspectionDatabaseError(f"Could not open inspection database: {exc}") from exc
+
+
+def initialize_database() -> None:
+    """Create the inspection table and indexes, with safe idempotent startup."""
+    schema = """
+    CREATE TABLE IF NOT EXISTS inspections (
+        inspection_id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        image_name TEXT NOT NULL,
+        image_source TEXT NOT NULL CHECK (image_source IN ('upload','batch','camera')),
+        source_category TEXT NOT NULL CHECK (source_category IN ('test','production')),
+        batch_id TEXT,
+        image_reference TEXT NOT NULL,
+        camera2_quality_prediction TEXT,
+        camera2_confidence REAL,
+        camera2_inference_time_ms REAL,
+        camera1_component_prediction TEXT,
+        camera1_confidence REAL,
+        camera1_inference_time_ms REAL,
+        ground_truth_quality TEXT,
+        ground_truth_component TEXT,
+        verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED'
+            CHECK (verification_status IN ('UNVERIFIED','VERIFIED')),
+        final_status TEXT NOT NULL DEFAULT 'HOLD'
+            CHECK (final_status IN ('PROCEED','REJECT','HOLD')),
+        reason TEXT,
+        quality_model_version TEXT,
+        component_model_version TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_inspections_timestamp ON inspections(timestamp);
+    CREATE INDEX IF NOT EXISTS idx_inspections_source_category ON inspections(source_category);
+    CREATE INDEX IF NOT EXISTS idx_inspections_batch_id ON inspections(batch_id);
+    """
+    try:
+        with _connect() as connection:
+            connection.executescript(schema)
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not initialize inspection database: {exc}") from exc
+
+
+def _safe_image_extension(filename: str, payload: bytes) -> str:
+    extension = Path(filename).suffix.lower()
+    if extension not in _ALLOWED_IMAGE_EXTENSIONS:
+        raise InspectionDatabaseError("Unsupported image file extension; image was not stored.")
+    if not payload:
+        raise InspectionDatabaseError("Empty image data cannot be stored.")
+    return extension
+
+
+def store_image_reference(inspection_id: str, filename: str, payload: bytes) -> str:
+    """Atomically store image bytes outside SQLite and return a relative path."""
+    if not _SAFE_ID.fullmatch(inspection_id):
+        raise InspectionDatabaseError("Inspection ID contains unsafe path characters.")
+    extension = _safe_image_extension(filename, payload)
+    image_root = image_storage_path()
+    target_dir = image_root / inspection_id
+    digest = sha256(payload).hexdigest()
+    target = target_dir / f"{digest}{extension}"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_root = image_root.resolve()
+        resolved_dir = target_dir.resolve(strict=True)
+        if not resolved_dir.is_relative_to(resolved_root):
+            raise InspectionDatabaseError("Configured image directory resolves outside its storage root.")
+        target = resolved_dir / target.name
+        if not target.exists():
+            with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".image-", delete=False) as temporary:
+                temporary.write(payload)
+                temporary_path = Path(temporary.name)
+            temporary_path.replace(target)
+        if not target.resolve().is_relative_to(resolved_root):
+            raise InspectionDatabaseError("Stored image path resolves outside its storage root.")
+        return target.relative_to(database_path().parent).as_posix() if target.is_relative_to(database_path().parent) else str(target)
+    except (OSError, ValueError) as exc:
+        raise InspectionDatabaseError(f"Could not safely store inspection image: {exc}") from exc
+
+
+def resolve_image_reference(reference: str) -> Path:
+    """Resolve a stored image reference while preventing traversal outside storage."""
+    image_root = image_storage_path().resolve()
+    stored = Path(reference)
+    target = stored.resolve() if stored.is_absolute() else (database_path().parent / stored).resolve()
+    if not target.is_relative_to(image_root):
+        raise InspectionDatabaseError("Image reference points outside the configured image directory.")
+    return target
+
+
+def _source_kind(value: str) -> str:
+    normalized = value.strip().lower()
+    if "batch" in normalized:
+        return "batch"
+    if "camera" in normalized or "capture" in normalized:
+        return "camera"
+    return "upload"
+
+
+def _source_category(value: str) -> str:
+    normalized = value.strip().lower()
+    if normalized in {"test", "test upload", "development"}:
+        return "test"
+    if normalized == "production":
+        return "production"
+    raise InspectionDatabaseError("Source category must be explicitly Test or Production.")
+
+
+def create_or_update_inspection(
+    *,
+    inspection_id: str,
+    timestamp: str | None,
+    image_name: str,
+    image_source: str,
+    source_category: str,
+    image_bytes: bytes,
+    batch_id: str | None = None,
+    quality_model_version: str | None = None,
+    component_model_version: str | None = None,
+) -> dict[str, Any]:
+    """Create the shared inspection row or update its base metadata idempotently."""
+    initialize_database()
+    source_kind = _source_kind(image_source)
+    if source_kind == "batch" and not batch_id:
+        raise InspectionDatabaseError("Batch inspections must include a batch ID.")
+    source_category_value = _source_category(source_category)
+    # Empty uploads still receive an inspection row; the empty reference means
+    # there is no image file to resolve or preview.
+    image_reference = store_image_reference(inspection_id, image_name, image_bytes) if image_bytes else ""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    values = (
+        inspection_id,
+        timestamp or now,
+        Path(image_name).name,
+        source_kind,
+        source_category_value,
+        batch_id,
+        image_reference,
+        quality_model_version,
+        component_model_version,
+        now,
+        now,
+    )
+    sql = """
+    INSERT INTO inspections (
+        inspection_id,timestamp,image_name,image_source,source_category,batch_id,image_reference,
+        quality_model_version,component_model_version,created_at,updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(inspection_id) DO UPDATE SET
+        image_name=excluded.image_name,
+        image_source=excluded.image_source,
+        source_category=excluded.source_category,
+        batch_id=COALESCE(excluded.batch_id, inspections.batch_id),
+        image_reference=excluded.image_reference,
+        quality_model_version=COALESCE(excluded.quality_model_version, inspections.quality_model_version),
+        component_model_version=COALESCE(excluded.component_model_version, inspections.component_model_version),
+        updated_at=excluded.updated_at
+    """
+    try:
+        with _connect() as connection:
+            connection.execute(sql, values)
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not save inspection {inspection_id}: {exc}") from exc
+    return get_inspection(inspection_id)  # type: ignore[return-value]
+
+
+def _threshold(variable: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(variable, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return value if isfinite(value) and 0 <= value <= 1 else default
+
+
+def _final_state(
+    quality: str | None,
+    component: str | None,
+    quality_confidence: float | None,
+    component_confidence: float | None,
+) -> tuple[str, str | None]:
+    quality_value = (quality or "").strip().upper()
+    component_value = (component or "").strip().upper()
+    quality_threshold = _threshold("QUALITY_MIN_CONFIDENCE", 0.80)
+    component_threshold = _threshold("LH_RH_MIN_CONFIDENCE", 0.70)
+    quality_valid = quality_confidence is not None and quality_confidence >= quality_threshold
+    component_valid = component_confidence is not None and component_confidence >= component_threshold
+    if quality_value == "NOT OK" and quality_valid:
+        return "REJECT", "Camera 2 quality result is NOT OK."
+    if quality_value == "NOT OK" and not quality_valid:
+        return "HOLD", "Camera 2 NOT OK result is below its confidence threshold."
+    if quality_value != "OK" or not quality_valid:
+        if quality_value == "OK":
+            return "HOLD", "Camera 2 OK result is below its confidence threshold."
+        return "HOLD", "Camera 2 quality result is pending or missing."
+    if component_value not in {"LH", "RH"} or not component_valid:
+        if component_value in {"LH", "RH"}:
+            return "HOLD", "Camera 1 classification is below its confidence threshold."
+        return "HOLD", "Camera 1 classification is pending, uncertain, or missing."
+    return "PROCEED", None
+
+
+def _validate_measurements(confidence: float | None, inference_time_ms: float | None) -> None:
+    try:
+        confidence_value = float(confidence) if confidence is not None else None
+        time_value = float(inference_time_ms) if inference_time_ms is not None else None
+    except (TypeError, ValueError) as exc:
+        raise InspectionDatabaseError("Confidence and inference time must be numeric.") from exc
+    if confidence_value is not None and (not isfinite(confidence_value) or not 0 <= confidence_value <= 1):
+        raise InspectionDatabaseError("Confidence must be a finite value between zero and one.")
+    if time_value is not None and (not isfinite(time_value) or time_value < 0):
+        raise InspectionDatabaseError("Inference time must be a finite non-negative value.")
+
+
+def update_quality_result(
+    inspection_id: str,
+    *,
+    prediction: str | None,
+    confidence: float | None = None,
+    inference_time_ms: float | None = None,
+    model_version: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Persist Camera 2 output and recompute the final decision conservatively."""
+    current = get_inspection(inspection_id)
+    if current is None:
+        raise InspectionDatabaseError(f"Inspection does not exist: {inspection_id}")
+    result = prediction.strip().upper() if prediction else None
+    if result not in {None, "OK", "NOT OK"}:
+        raise InspectionDatabaseError("Camera 2 prediction must be OK, NOT OK, or None.")
+    _validate_measurements(confidence, inference_time_ms)
+    status, default_reason = _final_state(
+        result,
+        current.get("camera1_component_prediction"),
+        confidence,
+        current.get("camera1_confidence"),
+    )
+    final_reason = reason if reason is not None else default_reason
+    if status == "REJECT" and reason is None:
+        final_reason = default_reason
+    if status == "PROCEED" and reason is None:
+        final_reason = None
+    try:
+        with _connect() as connection:
+            connection.execute(
+                """UPDATE inspections SET camera2_quality_prediction=?,camera2_confidence=?,
+                camera2_inference_time_ms=?,quality_model_version=COALESCE(?,quality_model_version),
+                final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
+                (result, confidence, inference_time_ms, model_version, status, final_reason,
+                 datetime.now(timezone.utc).isoformat(timespec="seconds"), inspection_id),
+            )
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not update Camera 2 result: {exc}") from exc
+    return get_inspection(inspection_id)  # type: ignore[return-value]
+
+
+def update_component_result(
+    inspection_id: str,
+    *,
+    prediction: str | None,
+    confidence: float | None = None,
+    inference_time_ms: float | None = None,
+    model_version: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Persist Camera 1 output on the existing inspection and recompute status."""
+    current = get_inspection(inspection_id)
+    if current is None:
+        raise InspectionDatabaseError(f"Inspection does not exist: {inspection_id}")
+    result = prediction.strip().upper() if prediction and prediction.strip().upper() in {"LH", "RH"} else None
+    _validate_measurements(confidence, inference_time_ms)
+    status, default_reason = _final_state(
+        current.get("camera2_quality_prediction"),
+        result,
+        current.get("camera2_confidence"),
+        confidence,
+    )
+    final_reason = reason if reason is not None else default_reason
+    if status == "PROCEED":
+        final_reason = None
+    try:
+        with _connect() as connection:
+            connection.execute(
+                """UPDATE inspections SET camera1_component_prediction=?,camera1_confidence=?,
+                camera1_inference_time_ms=?,component_model_version=COALESCE(?,component_model_version),
+                final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
+                (result, confidence, inference_time_ms, model_version, status, final_reason,
+                 datetime.now(timezone.utc).isoformat(timespec="seconds"), inspection_id),
+            )
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not update Camera 1 result: {exc}") from exc
+    return get_inspection(inspection_id)  # type: ignore[return-value]
+
+
+def update_ground_truth(
+    inspection_id: str,
+    *,
+    quality: str | None = None,
+    component: str | None = None,
+    verified: bool = False,
+) -> dict[str, Any]:
+    """Store actual labels separately; verification is explicit and label-backed."""
+    current = get_inspection(inspection_id)
+    if current is None:
+        raise InspectionDatabaseError(f"Inspection does not exist: {inspection_id}")
+    quality_value = quality.strip().upper() if quality else None
+    component_value = component.strip().upper() if component else None
+    if quality_value not in {None, "OK", "NOT OK"} or component_value not in {None, "LH", "RH"}:
+        raise InspectionDatabaseError("Ground truth labels do not match supported values.")
+    if verified and not (quality_value or component_value or current.get("ground_truth_quality") or current.get("ground_truth_component")):
+        raise InspectionDatabaseError("A record cannot be verified without at least one ground-truth label.")
+    verification_status = "VERIFIED" if verified else "UNVERIFIED"
+    try:
+        with _connect() as connection:
+            connection.execute(
+                """UPDATE inspections SET ground_truth_quality=COALESCE(?,ground_truth_quality),
+                ground_truth_component=COALESCE(?,ground_truth_component),verification_status=?,updated_at=?
+                WHERE inspection_id=?""",
+                (quality_value, component_value, verification_status,
+                 datetime.now(timezone.utc).isoformat(timespec="seconds"), inspection_id),
+            )
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not update ground truth: {exc}") from exc
+    return get_inspection(inspection_id)  # type: ignore[return-value]
+
+
+def get_inspection(inspection_id: str) -> dict[str, Any] | None:
+    initialize_database()
+    try:
+        with _connect() as connection:
+            row = connection.execute("SELECT * FROM inspections WHERE inspection_id=?", (inspection_id,)).fetchone()
+            return dict(row) if row is not None else None
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not read inspection: {exc}") from exc
+
+
+def list_inspections(*, source_category: str | None = None) -> list[dict[str, Any]]:
+    initialize_database()
+    try:
+        with _connect() as connection:
+            if source_category is None:
+                rows = connection.execute("SELECT * FROM inspections ORDER BY timestamp DESC, inspection_id").fetchall()
+            else:
+                category = _source_category(source_category)
+                rows = connection.execute(
+                    "SELECT * FROM inspections WHERE source_category=? ORDER BY timestamp DESC, inspection_id",
+                    (category,),
+                ).fetchall()
+            return [dict(row) for row in rows]
+    except sqlite3.Error as exc:
+        raise InspectionDatabaseError(f"Could not list inspections: {exc}") from exc
+

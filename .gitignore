@@ -1,0 +1,3 @@
+# Runtime inspection data contains user images and local SQLite records.
+data/inspections.sqlite3*
+data/inspection_images/

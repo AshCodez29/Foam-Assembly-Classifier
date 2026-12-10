@@ -11,6 +11,11 @@ import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from inspection.image_io import open_image_bytes
+from inspection.database import (
+    InspectionDatabaseError,
+    create_or_update_inspection,
+    update_quality_result,
+)
 from quality.service import (
     QualityInferenceError,
     QualityModelPending,
@@ -53,6 +58,7 @@ def _new_inspection(
     image_source: str,
     environment: str,
     identity: str,
+    batch_id: str | None = None,
 ) -> dict[str, object]:
     """Create or retrieve a stable session record for the current input item."""
     identity_to_id: dict[str, str] = st.session_state.setdefault("quality_identity_to_id", {})
@@ -79,6 +85,7 @@ def _new_inspection(
     record["image_name"] = file_name
     record["image_source"] = image_source
     record["inspection_environment"] = environment
+    record["batch_id"] = batch_id
 
     preview, dimensions, validation_error = _decode_image(payload)
     record["image_dimensions"] = dimensions
@@ -86,25 +93,46 @@ def _new_inspection(
     if validation_error:
         record["final_status"] = "HOLD"
         record["error"] = validation_error
-        return record
+    else:
+        record["error"] = None
+        if record.get("quality_result") is None:
+            try:
+                prediction = predict_quality(preview)
+                record.update(_apply_prediction(prediction))
+            except QualityModelPending as exc:
+                record["model_status"] = quality_model_status()
+                record["final_status"] = "HOLD"
+                record["error"] = str(exc)
+            except QualityInferenceError as exc:
+                record["model_status"] = "Error"
+                record["final_status"] = "HOLD"
+                record["error"] = str(exc)
+            except Exception:
+                record["model_status"] = "Error"
+                record["final_status"] = "HOLD"
+                record["error"] = "Unexpected quality-model error."
 
-    record["error"] = None
-    if record.get("quality_result") is None:
-        try:
-            prediction = predict_quality(preview)
-            record.update(_apply_prediction(prediction))
-        except QualityModelPending as exc:
-            record["model_status"] = quality_model_status()
-            record["final_status"] = "HOLD"
-            record["error"] = str(exc)
-        except QualityInferenceError as exc:
-            record["model_status"] = "Error"
-            record["final_status"] = "HOLD"
-            record["error"] = str(exc)
-        except Exception:
-            record["model_status"] = "Error"
-            record["final_status"] = "HOLD"
-            record["error"] = "Unexpected quality-model error."
+    try:
+        saved = create_or_update_inspection(
+            inspection_id=str(record["inspection_id"]),
+            timestamp=str(record["timestamp"]),
+            image_name=str(record["image_name"]),
+            image_source=str(record["image_source"]),
+            source_category=environment,
+            image_bytes=payload,
+            batch_id=batch_id,
+        )
+        record["image_reference"] = saved["image_reference"]
+        update_quality_result(
+            str(record["inspection_id"]),
+            prediction=str(record["quality_result"]) if record.get("quality_result") else None,
+            confidence=float(record["confidence"]) if record.get("confidence") is not None else None,
+            inference_time_ms=float(record["inference_time_ms"]) if record.get("inference_time_ms") is not None else None,
+            reason=str(record["error"]) if record.get("error") else None,
+        )
+        record.pop("database_error", None)
+    except InspectionDatabaseError as exc:
+        record["database_error"] = str(exc)
     return record
 
 
@@ -153,8 +181,10 @@ def _proceed_to_classification(record: dict[str, object]) -> None:
         "image_bytes": record["image_bytes"],
         "image_source": record["image_source"],
         "inspection_environment": record["inspection_environment"],
+        "batch_id": record.get("batch_id"),
         "quality_result": record["quality_result"],
         "confidence": record["confidence"],
+        "inference_time_ms": record.get("inference_time_ms"),
     }
     st.switch_page("pages/component_classification.py")
 
@@ -199,6 +229,8 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
                 st.error(str(record["validation_error"]))
             elif record.get("error"):
                 st.info(str(record["error"]), icon="ℹ️")
+            if record.get("database_error"):
+                st.error(f"Inspection record was not saved: {record['database_error']}")
 
         can_proceed = (
             preview is not None
@@ -287,6 +319,14 @@ if not payloads:
         200,
     )
 else:
+    batch_id: str | None = None
+    if input_mode == "Batch image upload":
+        signature = sha256((inspection_environment + "\0" + "".join(
+            f"{name}:{sha256(payload).hexdigest()}:{position};"
+            for name, payload, position in payloads
+        )).encode()).hexdigest()
+        batch_ids: dict[str, str] = st.session_state.setdefault("quality_batch_ids", {})
+        batch_id = batch_ids.setdefault(signature, f"BATCH-{uuid4().hex[:10].upper()}")
     for file_name, payload, position in payloads:
         image_source = {
             "Single image upload": "Single image upload",
@@ -294,7 +334,7 @@ else:
             "Camera capture": "Camera 2 camera capture",
         }[input_mode]
         identity = _record_identity(image_source, file_name, payload, position, inspection_environment)
-        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity)
+        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity, batch_id)
         preview, _, validation_error = _decode_image(payload)
         if validation_error:
             preview = None

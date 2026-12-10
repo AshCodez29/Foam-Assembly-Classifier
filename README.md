@@ -1,18 +1,18 @@
 # AI-Based Foam Component Inspection Dashboard
 
-A Streamlit dashboard for classifying automotive foam component images as **LH** (left-hand) or **RH** (right-hand) with the project's existing YOLOv8 classification checkpoint.
-
-The dashboard performs handedness classification only. It does not detect defects, inspect adhesive or alignment, or make accepted/rejected or other quality decisions.
+A Streamlit dashboard for automotive foam image inspection. It uses the existing YOLOv8 checkpoint for **LH/RH** component classification. The OK/NOT OK quality model remains pending integration.
 
 ## Features
 
 - Single-image upload with preview and classification confidence.
 - Optional browser camera still capture.
 - Multi-image batch classification with per-image results and progress.
-- Simulated LH and RH indicator lights that show the predicted class.
-- Session-only inspection history with summary statistics and CSV exports.
-- Per-image error handling and duplicate suppression across Streamlit reruns.
-- Uploaded image bytes are not copied into inspection-history records or written to disk by the dashboard.
+- Camera 2 quality inspection frontend with explicit pending-model behavior.
+- Camera 1 single, batch, and camera capture classification with confidence thresholding.
+- SQLite inspection history shared across the quality and component-classification pages.
+- Test and Production records are tagged separately; uploads default to Test.
+- Ground-truth labels are stored separately from model predictions, and accuracy is limited to verified records.
+- Image files are stored outside SQLite; database rows retain safe file references rather than image blobs.
 
 ## Setup
 
@@ -43,7 +43,7 @@ From the project root with the virtual environment active:
 streamlit run app.py
 ```
 
-Open the local URL printed by Streamlit. In the Image input panel, choose **File upload** or **Camera capture**. Select or capture one image, then choose **Run Classification**. Use the Batch classification section for multiple JPG, JPEG, or PNG images. CSV buttons download the current batch or the session inspection history to the browser.
+Open the local URL printed by Streamlit. Use **Quality Inspection** for Camera 2 intake and **Component Classification** for the trained LH/RH model. Analytics reads the shared SQLite inspection store. The OK/NOT OK model is pending, so it produces no quality predictions and cannot enable the Page 2 continuation yet.
 
 Camera capture uses Streamlit's [`st.camera_input`](https://docs.streamlit.io/develop/api-reference/widgets/st.camera_input) browser camera widget and requires browser permission. For remote hosting, camera access generally requires a secure HTTPS origin; localhost is suitable for local development. Camera capture is a still-image operation, not continuous video.
 
@@ -56,6 +56,10 @@ model/
   __init__.py                          Classifier exports
 inspection/
   image_io.py                          Safe Pillow decoding for dashboard inputs
+  database.py                          Shared SQLite records and external image references
+  analytics_data.py                    Database-backed analytics data and filters
+model/
+  component_service.py                 Camera 1 inference service and confidence threshold
 requirements.txt                       Dashboard/runtime dependencies
 runs/foam_rh_lh/weights/best.pt         Existing trained checkpoint
 dataset/                               Existing train/validation/test images
@@ -67,7 +71,9 @@ Training and dataset-preparation scripts are listed for project context; they ar
 
 ## History and data handling
 
-Inspection history and batch result metadata live in the active Streamlit session. History is cleared when that session ends unless exported. Use **Export history CSV** or **Export batch results as CSV** to download a report. **Clear history** asks for confirmation before removing the session history. The app stores filenames, predictions, confidence values, timestamps, errors, and content hashes in session state; it does not retain uploaded image bytes in history records.
+Inspection records are stored in `data/inspections.sqlite3` by default. Image files are stored in the adjacent `data/inspection_images/` directory, and SQLite stores their paths rather than image blobs. Both paths can be configured with `FOAM_INSPECTION_DB` and `FOAM_INSPECTION_IMAGE_DIR`. Runtime database and image files are excluded from Git.
+
+Camera 2 creates the inspection ID and record. Camera 1 uses that same ID for a Page 2 handoff; independent Camera 1 uploads create their own records. Batch items receive distinct inspection IDs and share a batch ID. The default Test category remains separate from Production in Admin Analytics. Ground-truth values are optional and never replace predictions; verified accuracy includes only verified records with an actual component label.
 
 ## Known limitations
 
@@ -75,5 +81,5 @@ Inspection history and batch result metadata live in the active Streamlit sessio
 - The previously reported evaluation was 11 correct out of 12 test images (91.7%). The test set is small and LH images were synthetically mirrored, so this result does not establish real-world production performance.
 - The dashboard and camera capture require installing the dependencies in `requirements.txt`. A physical camera must be available to the browser and permission must be granted.
 - A live browser/device check was unavailable in the development environment used for the final audit; dashboard flows were exercised headlessly with real checkpoint inference.
-- History is session-scoped, not a persistent database. A new session starts with an empty history.
-- No physical indicator lights, controllers, defect detection, or quality acceptance/rejection logic are implemented.
+- The OK/NOT OK model has not been trained or integrated, so quality outcomes remain pending and the workflow cannot claim a complete two-stage pass.
+- No physical indicator lights or controllers are connected.

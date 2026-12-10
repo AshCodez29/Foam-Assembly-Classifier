@@ -54,6 +54,13 @@ def component_model_status() -> str:
     return "Available · checkpoint found" if path.is_file() else "Missing weights"
 
 
+def component_model_version() -> str:
+    """Describe the loaded checkpoint using its actual metadata and filename."""
+    classifier = get_classifier()
+    yaml_file = classifier.model.model.yaml.get("yaml_file", "YOLO classification")
+    return f"{yaml_file} · {classifier.weights_path.name}"
+
+
 def predict_component(image: Image.Image) -> ComponentResult:
     """Run one inference, converting low-confidence output to Uncertain."""
     threshold = minimum_component_confidence()
@@ -75,6 +82,7 @@ __all__ = [
     "ClassificationError",
     "ComponentResult",
     "component_model_status",
+    "component_model_version",
     "configured_weights_path",
     "minimum_component_confidence",
     "predict_component",

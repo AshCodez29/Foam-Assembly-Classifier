@@ -8,10 +8,12 @@ import pandas as pd
 import streamlit as st
 
 from inspection.analytics_data import (
+    RECORD_DTYPES,
     filter_inspection_records,
     load_inspection_records,
     verified_component_accuracy,
 )
+from inspection.database import InspectionDatabaseError
 from ui.analytics_components import (
     build_camera_distribution_chart,
     build_component_distribution_chart,
@@ -26,7 +28,12 @@ from ui.analytics_components import (
 from ui.components import render_header
 
 
-records = load_inspection_records()
+database_error: str | None = None
+try:
+    records = load_inspection_records()
+except InspectionDatabaseError as exc:
+    records = pd.DataFrame({name: pd.Series(dtype=dtype) for name, dtype in RECORD_DTYPES.items()})
+    database_error = str(exc)
 
 render_header(
     "Production monitoring",
@@ -35,8 +42,10 @@ render_header(
     "NO RECORDS",
     "neutral",
 )
-if records.empty:
-    st.info("No inspection database records are connected yet. Counts show zero; charts and history remain empty.", icon="ℹ️")
+if records.empty and not database_error:
+    st.info("No inspection records are stored yet. Counts show zero; charts and history remain empty.", icon="ℹ️")
+if database_error:
+    st.error(f"Inspection database is unavailable: {database_error}")
 
 with st.container(border=True):
     st.markdown("**Inspection filters**")

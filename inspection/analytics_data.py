@@ -6,6 +6,8 @@ from datetime import date
 
 import pandas as pd
 
+from inspection.database import list_inspections
+
 
 RECORD_DTYPES: dict[str, str] = {
     "inspection_id": "string",
@@ -20,13 +22,43 @@ RECORD_DTYPES: dict[str, str] = {
     "batch_id": "string",
     "inspection_source": "string",
     "ground_truth_component": "string",
+    "verification_status": "string",
     "defect_count": "Int64",
 }
 
 
 def load_inspection_records() -> pd.DataFrame:
-    """Return current records; empty until a persistent source is connected."""
-    return pd.DataFrame({name: pd.Series(dtype=dtype) for name, dtype in RECORD_DTYPES.items()})
+    """Load SQLite records into the analytics shape without mixing test and production labels."""
+    rows = list_inspections()
+    if not rows:
+        return pd.DataFrame({name: pd.Series(dtype=dtype) for name, dtype in RECORD_DTYPES.items()})
+
+    normalized: list[dict[str, object]] = []
+    for row in rows:
+        camera1_time = row.get("camera1_inference_time_ms")
+        camera2_time = row.get("camera2_inference_time_ms")
+        times = [float(value) for value in (camera1_time, camera2_time) if value is not None]
+        component_prediction = row.get("camera1_component_prediction")
+        quality_prediction = row.get("camera2_quality_prediction")
+        normalized.append({
+            "inspection_id": row.get("inspection_id"),
+            "timestamp": row.get("timestamp"),
+            "image_name": row.get("image_name"),
+            "quality_result": quality_prediction,
+            "component_prediction": component_prediction,
+            "confidence": row.get("camera1_confidence") if row.get("camera1_confidence") is not None else row.get("camera2_confidence"),
+            "inference_time_ms": sum(times) / len(times) if times else None,
+            "final_status": row.get("final_status"),
+            "camera": "Camera 1" if component_prediction else "Camera 2",
+            "batch_id": row.get("batch_id"),
+            "inspection_source": "Production" if row.get("source_category") == "production" else "Test upload",
+            "ground_truth_component": row.get("ground_truth_component"),
+            "verification_status": row.get("verification_status", "UNVERIFIED"),
+            "defect_count": None,
+        })
+    records = pd.DataFrame(normalized)
+    records["timestamp"] = pd.to_datetime(records["timestamp"], errors="coerce", utc=True)
+    return records
 
 
 def filter_inspection_records(
@@ -70,7 +102,10 @@ def filter_inspection_records(
 
 def verified_component_accuracy(records: pd.DataFrame) -> float | None:
     """Return accuracy only across records with both prediction and ground truth."""
-    labeled = records.dropna(subset=["component_prediction", "ground_truth_component"])
+    if "verification_status" not in records.columns:
+        return None
+    verified = records.loc[records["verification_status"].eq("VERIFIED").fillna(False)]
+    labeled = verified.dropna(subset=["component_prediction", "ground_truth_component"])
     if labeled.empty:
         return None
     predicted = labeled["component_prediction"].astype("string").str.upper()

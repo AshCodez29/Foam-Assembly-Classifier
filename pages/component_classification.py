@@ -10,13 +10,21 @@ import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from inspection.image_io import open_image_bytes
+from inspection.database import (
+    InspectionDatabaseError,
+    create_or_update_inspection,
+    update_component_result,
+    update_quality_result,
+)
 from model.component_service import (
     ClassificationError,
     component_model_status,
+    component_model_version,
     configured_weights_path,
     minimum_component_confidence,
     predict_component,
 )
+from quality.service import minimum_quality_confidence
 from ui.components import render_header, render_placeholder
 
 
@@ -45,12 +53,29 @@ def _decode(payload: bytes) -> tuple[Image.Image | None, str | None]:
         return None, "Image validation failed. Choose another image."
 
 
-def _decision(quality: object, class_name: str, error: str | None) -> str:
-    if str(quality or "").strip().upper() == "NOT OK":
+def _decision(
+    quality: object,
+    class_name: str,
+    error: str | None,
+    quality_confidence: object = None,
+    component_confidence: object = None,
+) -> str:
+    quality_value = str(quality or "").strip().upper()
+    try:
+        quality_confident = quality_confidence is not None and float(quality_confidence) >= minimum_quality_confidence()
+    except (TypeError, ValueError):
+        quality_confident = False
+    try:
+        component_confident = component_confidence is not None and float(component_confidence) >= minimum_component_confidence()
+    except (TypeError, ValueError):
+        component_confident = False
+    if quality_value == "NOT OK" and quality_confident:
         return "REJECT"
-    if error or class_name not in {"LH", "RH"}:
+    if quality_value == "NOT OK" and not quality_confident:
         return "HOLD"
-    if str(quality or "").strip().upper() == "OK":
+    if error or class_name not in {"LH", "RH"} or not component_confident:
+        return "HOLD"
+    if quality_value == "OK" and quality_confident:
         return "PROCEED"
     return "HOLD"
 
@@ -61,10 +86,13 @@ def _inspect(
     name: str,
     source: str,
     quality: object,
+    quality_confidence: object = None,
+    quality_inference_time_ms: object = None,
     inspection_id: str | None = None,
     timestamp: str | None = None,
     environment: str = "Test",
     slot: int = 0,
+    batch_id: str | None = None,
 ) -> dict[str, object]:
     """Retrieve or create one stable session result for this exact image."""
     identity = sha256((source + "\0" + name + "\0" + str(slot) + "\0").encode() + payload).hexdigest()
@@ -102,19 +130,74 @@ def _inspect(
         "image_source": source,
         "inspection_environment": environment,
         "quality_result": quality,
+        "quality_confidence": quality_confidence,
         "image_bytes": payload,
+        "batch_id": batch_id,
     })
+
+    try:
+        saved = create_or_update_inspection(
+            inspection_id=record_id,
+            timestamp=str(record["timestamp"]),
+            image_name=name,
+            image_source=source,
+            source_category=environment,
+            image_bytes=payload,
+            batch_id=batch_id,
+        )
+        record["image_reference"] = saved["image_reference"]
+        effective_quality = quality if quality is not None else saved.get("camera2_quality_prediction")
+        record["quality_result"] = effective_quality
+        record["quality_confidence"] = quality_confidence if quality_confidence is not None else saved.get("camera2_confidence")
+        if quality is not None or saved.get("camera2_quality_prediction") is None:
+            update_quality_result(
+                record_id,
+                prediction=str(effective_quality) if effective_quality is not None else None,
+                confidence=float(quality_confidence) if quality_confidence is not None else saved.get("camera2_confidence"),
+                inference_time_ms=float(quality_inference_time_ms) if quality_inference_time_ms is not None else saved.get("camera2_inference_time_ms"),
+                reason="Camera 2 quality model is pending integration." if effective_quality is None else None,
+            )
+        record.pop("database_error", None)
+    except InspectionDatabaseError as exc:
+        record["database_error"] = str(exc)
+
+    def persist_component_result() -> None:
+        try:
+            prediction = str(record.get("prediction", ""))
+            valid_prediction = prediction if prediction in {"LH", "RH"} else None
+            update_component_result(
+                record_id,
+                prediction=valid_prediction,
+                confidence=float(record["confidence"]) if record.get("confidence") is not None else None,
+                inference_time_ms=float(record["inference_time_ms"]) if record.get("inference_time_ms") is not None else None,
+                model_version=component_model_version() if valid_prediction else None,
+                reason=str(record.get("error")) if record.get("error") else None,
+            )
+            record.pop("database_error", None)
+        except InspectionDatabaseError as exc:
+            record["database_error"] = str(exc)
+        except ClassificationError as exc:
+            # A classifier error was already recorded as a safe HOLD result.
+            if not record.get("database_error"):
+                record["database_error"] = f"Model version unavailable: {exc}"
+
     if record.get("identity") == identity and record.get("prediction") != "Pending":
-        record["final_status"] = _decision(quality, str(record["prediction"]), record.get("error"))
+        record["final_status"] = _decision(
+            record.get("quality_result"), str(record["prediction"]), record.get("error"),
+            record.get("quality_confidence"), record.get("confidence"),
+        )
+        persist_component_result()
         return record
 
     image, validation_error = _decode(payload)
     if validation_error or image is None:
         record.update({"prediction": "Uncertain", "error": validation_error or "Invalid image.", "model_status": "Image error", "final_status": "HOLD", "identity": identity})
+        persist_component_result()
         return record
 
-    if str(quality or "").strip().upper() == "NOT OK":
+    if str(record.get("quality_result") or "").strip().upper() == "NOT OK":
         record.update({"prediction": "Not run", "error": None, "model_status": component_model_status(), "final_status": "REJECT", "identity": identity})
+        persist_component_result()
         return record
 
     try:
@@ -132,7 +215,12 @@ def _inspect(
         record.update({"prediction": "Uncertain", "error": str(exc), "model_status": "Unavailable / error", "identity": identity})
     except Exception:
         record.update({"prediction": "Uncertain", "error": "Unexpected classifier error.", "model_status": "Unavailable / error", "identity": identity})
-    record["final_status"] = _decision(quality, str(record["prediction"]), record.get("error") if record["prediction"] != "Uncertain" else "inference unavailable")
+    record["final_status"] = _decision(
+        record.get("quality_result"), str(record["prediction"]),
+        record.get("error") if record["prediction"] != "Uncertain" else "inference unavailable",
+        record.get("quality_confidence"), record.get("confidence"),
+    )
+    persist_component_result()
     return record
 
 
@@ -180,6 +268,8 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
                 st.warning("HOLD · A quality pass and valid LH/RH result are required.")
             if record.get("error"):
                 st.caption(str(record["error"]))
+            if record.get("database_error"):
+                st.error(f"Inspection record was not saved: {record['database_error']}")
 
 
 render_header(
@@ -215,9 +305,12 @@ with st.container(border=True):
             "name": handoff.get("image_name", "Camera 2 image"),
             "source": str(handoff.get("image_source", "Page 2 handoff")),
             "quality": handoff.get("quality_result"),
+            "quality_confidence": handoff.get("confidence"),
+            "quality_inference_time_ms": handoff.get("inference_time_ms"),
             "id": handoff.get("inspection_id"),
             "timestamp": handoff.get("timestamp"),
             "environment": handoff.get("inspection_environment", environment),
+            "batch_id": handoff.get("batch_id"),
         })
     elif mode == "Single image upload":
         uploaded = st.file_uploader("Choose an image", type=SUPPORTED_EXTENSIONS, key="component_upload")
@@ -240,6 +333,14 @@ if not inputs:
     )
 else:
     records: list[dict[str, object]] = []
+    batch_id: str | None = None
+    if mode == "Batch image upload":
+        signature = sha256((environment + "\0" + "".join(
+            f"{item.get('name')}:{sha256(item.get('payload', b'')).hexdigest()}:{item.get('slot', index)};"
+            for index, item in enumerate(inputs)
+        )).encode()).hexdigest()
+        batch_ids: dict[str, str] = st.session_state.setdefault("component_batch_ids", {})
+        batch_id = batch_ids.setdefault(signature, f"BATCH-{uuid4().hex[:10].upper()}")
     for item in inputs:
         payload = item.get("payload")
         if not isinstance(payload, bytes):
@@ -249,10 +350,13 @@ else:
             name=str(item.get("name", "inspection-image")),
             source=str(item.get("source", mode)),
             quality=item.get("quality"),
+            quality_confidence=item.get("quality_confidence"),
+            quality_inference_time_ms=item.get("quality_inference_time_ms"),
             inspection_id=str(item["id"]) if item.get("id") else None,
             timestamp=str(item["timestamp"]) if item.get("timestamp") else None,
             environment=str(item.get("environment", environment)),
             slot=int(item.get("slot", 0)),
+            batch_id=item.get("batch_id") if item.get("batch_id") else batch_id,
         )
         records.append(record)
         image, _ = _decode(payload)
