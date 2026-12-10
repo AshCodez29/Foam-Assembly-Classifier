@@ -1,4 +1,4 @@
-"""Camera 1 component classification using the existing LH/RH checkpoint."""
+"""Camera 2 component classification using the existing LH/RH checkpoint."""
 
 from __future__ import annotations
 
@@ -10,12 +10,7 @@ import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from inspection.image_io import open_image_bytes
-from inspection.database import (
-    InspectionDatabaseError,
-    create_or_update_inspection,
-    update_component_result,
-    update_quality_result,
-)
+from inspection.database import InspectionDatabaseError, create_or_update_inspection, update_component_result
 from model.component_service import (
     ClassificationError,
     component_model_status,
@@ -24,8 +19,8 @@ from model.component_service import (
     minimum_component_confidence,
     predict_component,
 )
-from quality.service import minimum_quality_confidence
 from ui.components import render_header, render_placeholder
+from ui.workflow import render_inspection_workflow
 
 
 SUPPORTED_FORMATS = {"JPEG", "PNG", "BMP", "WEBP"}
@@ -57,27 +52,25 @@ def _decision(
     quality: object,
     class_name: str,
     error: str | None,
+    quality_decision: object = None,
     quality_confidence: object = None,
     component_confidence: object = None,
 ) -> str:
     quality_value = str(quality or "").strip().upper()
-    try:
-        quality_confident = quality_confidence is not None and float(quality_confidence) >= minimum_quality_confidence()
-    except (TypeError, ValueError):
-        quality_confident = False
+    decision = str(quality_decision or "").strip().upper()
     try:
         component_confident = component_confidence is not None and float(component_confidence) >= minimum_component_confidence()
     except (TypeError, ValueError):
         component_confident = False
-    if quality_value == "NOT OK" and quality_confident:
+    if decision == "REJECT" or (not decision and quality_value == "NOT OK"):
         return "REJECT"
-    if quality_value == "NOT OK" and not quality_confident:
+    if decision == "MANUAL REVIEW":
+        return "HOLD"
+    if decision != "ACCEPT" or quality_value != "OK":
         return "HOLD"
     if error or class_name not in {"LH", "RH"} or not component_confident:
         return "HOLD"
-    if quality_value == "OK" and quality_confident:
-        return "PROCEED"
-    return "HOLD"
+    return "PROCEED"
 
 
 def _inspect(
@@ -86,6 +79,7 @@ def _inspect(
     name: str,
     source: str,
     quality: object,
+    quality_decision: object = None,
     quality_confidence: object = None,
     quality_inference_time_ms: object = None,
     inspection_id: str | None = None,
@@ -113,6 +107,7 @@ def _inspect(
             "image_source": source,
             "inspection_environment": environment,
             "quality_result": quality,
+            "quality_decision": quality_decision,
             "image_bytes": payload,
             "prediction": "Pending",
             "confidence": None,
@@ -130,6 +125,7 @@ def _inspect(
         "image_source": source,
         "inspection_environment": environment,
         "quality_result": quality,
+        "quality_decision": quality_decision,
         "quality_confidence": quality_confidence,
         "image_bytes": payload,
         "batch_id": batch_id,
@@ -144,20 +140,13 @@ def _inspect(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
-            camera_station="Camera 1",
+            camera_station="Camera 2",
         )
         record["image_reference"] = saved["image_reference"]
-        effective_quality = quality if quality is not None else saved.get("camera2_quality_prediction")
+        effective_quality = quality if quality is not None else saved.get("quality_prediction") or saved.get("camera2_quality_prediction")
         record["quality_result"] = effective_quality
-        record["quality_confidence"] = quality_confidence if quality_confidence is not None else saved.get("camera2_confidence")
-        if quality is not None or saved.get("camera2_quality_prediction") is None:
-            update_quality_result(
-                record_id,
-                prediction=str(effective_quality) if effective_quality is not None else None,
-                confidence=float(quality_confidence) if quality_confidence is not None else saved.get("camera2_confidence"),
-                inference_time_ms=float(quality_inference_time_ms) if quality_inference_time_ms is not None else saved.get("camera2_inference_time_ms"),
-                reason="Camera 2 quality model is pending integration." if effective_quality is None else None,
-            )
+        record["quality_decision"] = quality_decision if quality_decision is not None else saved.get("quality_decision")
+        record["quality_confidence"] = quality_confidence if quality_confidence is not None else saved.get("quality_confidence")
         record.pop("database_error", None)
     except InspectionDatabaseError as exc:
         record["database_error"] = str(exc)
@@ -185,7 +174,7 @@ def _inspect(
     if record.get("identity") == identity and record.get("prediction") != "Pending":
         record["final_status"] = _decision(
             record.get("quality_result"), str(record["prediction"]), record.get("error"),
-            record.get("quality_confidence"), record.get("confidence"),
+            record.get("quality_decision"), record.get("quality_confidence"), record.get("confidence"),
         )
         persist_component_result()
         return record
@@ -196,8 +185,14 @@ def _inspect(
         persist_component_result()
         return record
 
-    if str(record.get("quality_result") or "").strip().upper() == "NOT OK":
-        record.update({"prediction": "Not run", "error": None, "model_status": component_model_status(), "final_status": "REJECT", "identity": identity})
+    quality_gate = str(record.get("quality_decision") or "").strip().upper()
+    quality_value = str(record.get("quality_result") or "").strip().upper()
+    if quality_gate == "REJECT" or (not quality_gate and quality_value == "NOT OK"):
+        record.update({"prediction": "Not run", "error": "Quality inspection rejected this component.", "model_status": component_model_status(), "final_status": "REJECT", "identity": identity})
+        persist_component_result()
+        return record
+    if quality_gate != "ACCEPT" or str(record.get("quality_result") or "").strip().upper() != "OK":
+        record.update({"prediction": "Not run", "error": "Quality inspection must be accepted before LH / RH classification.", "model_status": component_model_status(), "final_status": "HOLD", "identity": identity})
         persist_component_result()
         return record
 
@@ -219,7 +214,7 @@ def _inspect(
     record["final_status"] = _decision(
         record.get("quality_result"), str(record["prediction"]),
         record.get("error") if record["prediction"] != "Uncertain" else "inference unavailable",
-        record.get("quality_confidence"), record.get("confidence"),
+        record.get("quality_decision"), record.get("quality_confidence"), record.get("confidence"),
     )
     persist_component_result()
     return record
@@ -240,7 +235,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
     left, right = st.columns([1.05, 1], gap="large")
     with left:
         with st.container(border=True):
-            st.markdown("**Camera 1 input**")
+            st.markdown("**Camera 2 input**")
             if image is not None:
                 st.image(image, caption=f"{name} · {image.width} × {image.height}", use_container_width=True)
             else:
@@ -252,7 +247,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
             st.caption(f"Inspection ID · `{record.get('inspection_id', '—')}`")
             st.caption(f"Timestamp · {record.get('timestamp', '—')}")
             quality = record.get("quality_result")
-            st.write("Camera 2 quality result", quality or "Pending / not available")
+            st.write("Camera 1 quality result", f"{quality or 'Pending / not available'} · {record.get('quality_decision') or 'HOLD'}")
             st.write("Model status", record.get("model_status", "Pending"))
             _class_text(class_name)
             conf = record.get("confidence")
@@ -264,7 +259,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
             if status == "PROCEED":
                 st.success("PROCEED · Both inspections are valid.")
             elif status == "REJECT":
-                st.error("REJECT · Camera 2 quality result is NOT OK.")
+                st.error("REJECT · Camera 1 quality result is NOT OK.")
             else:
                 st.warning("HOLD · A quality pass and valid LH/RH result are required.")
             if record.get("error"):
@@ -274,7 +269,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
 
 
 render_header(
-    "Camera station 01",
+    "Camera station 02",
     "Component Classification",
     "Classify accepted foam components with the existing LH / RH vision model.",
     "CHECKPOINT FOUND" if component_model_status().startswith("Available") else "MODEL UNAVAILABLE",
@@ -288,12 +283,17 @@ st.caption(
 )
 
 handoff = st.session_state.get("active_quality_inspection")
+render_inspection_workflow(
+    "component",
+    quality_state=str(handoff.get("quality_decision", "No accepted quality record")) if isinstance(handoff, dict) else "No accepted quality record",
+    component_state="Waiting for inference",
+)
 options = ["Single image upload", "Batch image upload", "Camera capture"]
 if isinstance(handoff, dict) and handoff.get("image_bytes"):
     options.insert(0, "Page 2 handoff")
 
 with st.container(border=True):
-    st.markdown("**Image acquisition · Camera 1**")
+    st.markdown("**Image acquisition · Camera 2**")
     mode = st.radio("Input source", options, horizontal=True, key="component_input_mode")
     environment = st.radio(
         "Inspection environment", ["Test", "Production"], horizontal=True, index=0,
@@ -306,6 +306,7 @@ with st.container(border=True):
             "name": handoff.get("image_name", "Camera 2 image"),
             "source": str(handoff.get("image_source", "Page 2 handoff")),
             "quality": handoff.get("quality_result"),
+            "quality_decision": handoff.get("quality_decision"),
             "quality_confidence": handoff.get("confidence"),
             "quality_inference_time_ms": handoff.get("inference_time_ms"),
             "id": handoff.get("inspection_id"),
@@ -322,9 +323,9 @@ with st.container(border=True):
         for index, item in enumerate(uploads or []):
             inputs.append({"payload": item.getvalue(), "name": item.name, "source": "Batch image upload", "quality": None, "environment": environment, "slot": index})
     else:
-        captured = st.camera_input("Capture a Camera 1 image", key="component_camera_capture")
+        captured = st.camera_input("Capture a Camera 2 image", key="component_camera_capture")
         if captured:
-            inputs.append({"payload": captured.getvalue(), "name": "camera-capture.jpg", "source": "Camera 1 camera capture", "quality": None, "environment": environment})
+            inputs.append({"payload": captured.getvalue(), "name": "camera-capture.jpg", "source": "Camera 2 camera capture", "quality": None, "environment": environment})
 
 if not inputs:
     render_placeholder(
@@ -351,6 +352,7 @@ else:
             name=str(item.get("name", "inspection-image")),
             source=str(item.get("source", mode)),
             quality=item.get("quality"),
+            quality_decision=item.get("quality_decision"),
             quality_confidence=item.get("quality_confidence"),
             quality_inference_time_ms=item.get("quality_inference_time_ms"),
             inspection_id=str(item["id"]) if item.get("id") else None,
@@ -377,7 +379,7 @@ else:
                     "Predicted class": row["prediction"],
                     "Confidence": f"{float(row['confidence']):.1%}" if row.get("confidence") is not None else "—",
                     "Inference time (ms)": round(float(row["inference_time_ms"]), 1) if row.get("inference_time_ms") is not None else "—",
-                    "Quality": row.get("quality_result") or "Pending / missing",
+                    "Quality": f"{row.get('quality_result') or 'Pending / missing'} · {row.get('quality_decision') or 'HOLD'}",
                     "Final status": row["final_status"],
                 }
                 for row in records

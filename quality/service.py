@@ -1,51 +1,52 @@
-"""Quality-model service boundary, pending a trained OK/NOT OK checkpoint."""
+"""Stable quality-service API used by the Streamlit pages."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import math
-import os
+from pathlib import Path
 
-from PIL import Image
-
-
-class QualityModelPending(RuntimeError):
-    """Raised while the OK/NOT OK model has not been trained and configured."""
-
-
-class QualityInferenceError(RuntimeError):
-    """Raised when a configured quality model cannot produce a valid result."""
-
-
-@dataclass(frozen=True)
-class QualityPrediction:
-    """Validated output contract for a future OK/NOT OK model adapter."""
-
-    quality_result: str
-    confidence: float
-    inference_time_ms: float
-
-
-def minimum_quality_confidence() -> float:
-    """Read the HOLD threshold from environment with a safe default."""
-    raw_value = os.getenv("QUALITY_MIN_CONFIDENCE", "0.80")
-    try:
-        value = float(raw_value)
-    except ValueError:
-        return 0.80
-    return value if math.isfinite(value) and 0.0 <= value <= 1.0 else 0.80
+from quality.config import (
+    BALANCED_THRESHOLD,
+    HIGH_DEFECT_DETECTION_THRESHOLD,
+    custom_threshold,
+    initial_threshold_preset,
+    minimum_prediction_confidence,
+    model_path,
+)
+from quality.exceptions import QualityInferenceError, QualityModelError, QualityModelPending
+from quality.inference import QualityPrediction, decide_quality, predict_quality
+from quality.model_loader import load_quality_model
 
 
 def quality_model_status() -> str:
-    """Return the current model state without attempting inference."""
-    return "Pending Integration"
+    """Return checkpoint availability without fabricating runtime readiness."""
+    path: Path = model_path()
+    if not path.is_file():
+        return "Missing weights"
+    return "Checkpoint found · ResNet18"
 
 
-def predict_quality(image: Image.Image) -> QualityPrediction:
-    """Run quality inference when a trained checkpoint is integrated.
+def quality_model_version() -> str:
+    """Load the checkpoint through the cached model loader and return its version."""
+    return load_quality_model().version
 
-    This implementation intentionally has no fallback or placeholder result.
-    """
-    if not isinstance(image, Image.Image) or image.width <= 0 or image.height <= 0:
-        raise QualityInferenceError("A valid decoded image is required for quality inference.")
-    raise QualityModelPending("The OK/NOT OK model has not been trained or configured.")
+
+def minimum_quality_confidence() -> float:
+    """Compatibility name for the configurable low-confidence review gate."""
+    return minimum_prediction_confidence()
+
+
+__all__ = [
+    "BALANCED_THRESHOLD",
+    "HIGH_DEFECT_DETECTION_THRESHOLD",
+    "QualityInferenceError",
+    "QualityModelError",
+    "QualityModelPending",
+    "QualityPrediction",
+    "custom_threshold",
+    "decide_quality",
+    "initial_threshold_preset",
+    "minimum_quality_confidence",
+    "predict_quality",
+    "quality_model_status",
+    "quality_model_version",
+]

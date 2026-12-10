@@ -16,6 +16,7 @@ from inspection.analytics_data import (
 from inspection.database import InspectionDatabaseError
 from model.component_service import component_model_status
 from quality.service import quality_model_status
+from quality.evaluation import render_quality_evaluation
 from ui.analytics_components import (
     build_camera_distribution_chart,
     build_component_distribution_chart,
@@ -115,9 +116,9 @@ with export_col:
     )
 
 quality_count_detail = (
-    "Recorded Camera 2 outcomes only; pending images are not counted as OK."
+    "Recorded Camera 1 outcomes only; pending images are not counted as OK."
     if metrics["quality_available"]
-    else "Unavailable: the OK / NOT OK model is pending or has no recorded predictions."
+    else "Unavailable: no OK / NOT OK predictions have been recorded yet."
 )
 verification_detail = (
     "Only verified records with an actual LH/RH ground-truth label are included."
@@ -135,15 +136,15 @@ kpi_rows = [
     ],
     [
         ("NOT OK components", metrics["not_ok_count"] if metrics["not_ok_count"] is not None else "—", quality_count_detail),
-        ("LH components", metrics["lh_count"], "Recorded Camera 1 LH predictions."),
-        ("RH components", metrics["rh_count"], "Recorded Camera 1 RH predictions."),
+        ("LH components", metrics["lh_count"], "Recorded Camera 2 LH predictions."),
+        ("RH components", metrics["rh_count"], "Recorded Camera 2 RH predictions."),
         ("Verified correct predictions", metrics["verified_correct_count"] if metrics["verified_correct_count"] is not None else "—", verification_detail),
     ],
     [
         ("Verified incorrect predictions", metrics["verified_incorrect_count"] if metrics["verified_incorrect_count"] is not None else "—", verification_detail),
         ("Verified prediction accuracy", f"{metrics['verified_accuracy']:.1%}" if metrics["verified_accuracy"] is not None else "—", verification_detail),
-        ("Avg Camera 1 inference", f"{metrics['average_camera1_inference_ms']:.1f} ms" if metrics["average_camera1_inference_ms"] is not None else "—", "Mean of recorded Camera 1 inference times."),
-        ("Avg Camera 2 inference", f"{metrics['average_camera2_inference_ms']:.1f} ms" if metrics["average_camera2_inference_ms"] is not None else "—", "Mean of recorded Camera 2 inference times."),
+        ("Avg Camera 1 inference", f"{metrics['average_camera1_inference_ms']:.1f} ms" if metrics["average_camera1_inference_ms"] is not None else "—", "Mean of recorded Camera 1 quality-model inference times."),
+        ("Avg Camera 2 inference", f"{metrics['average_camera2_inference_ms']:.1f} ms" if metrics["average_camera2_inference_ms"] is not None else "—", "Mean of recorded Camera 2 LH/RH-model inference times."),
     ],
     [
         ("Rejected inspections", metrics["reject_count"], "Records with a final REJECT decision."),
@@ -165,10 +166,10 @@ has_camera_events = filtered_records[["camera1_inspected", "camera2_inspected"]]
 chart_rows = [
     [
         ("Inspections over time", "Unique inspections by selected interval and source.", lambda: build_inspection_volume_chart(filtered_records, selected_period or "Monthly"), "No timestamped inspections are available for this selection.", has_timestamp),
-        ("OK vs NOT OK distribution", "Only recorded Camera 2 predictions are included.", lambda: build_quality_distribution_chart(filtered_records), "No quality predictions are available; the quality model may still be pending.", has_quality),
+        ("OK vs NOT OK distribution", "Only recorded Camera 1 predictions are included.", lambda: build_quality_distribution_chart(filtered_records), "No quality predictions are available for this selection.", has_quality),
     ],
     [
-        ("LH vs RH distribution", "Recorded Camera 1 predictions.", lambda: build_component_distribution_chart(filtered_records), "No LH/RH predictions are available for this selection.", has_components),
+        ("LH vs RH distribution", "Recorded Camera 2 predictions.", lambda: build_component_distribution_chart(filtered_records), "No LH/RH predictions are available for this selection.", has_components),
         ("REJECT and HOLD trends", "Recorded final decisions by selected interval.", lambda: build_rejection_trend_chart(filtered_records, selected_period or "Monthly"), "No timestamped workflow decisions are available.", has_timestamp),
     ],
     [
@@ -188,19 +189,19 @@ history = filtered_records.rename(columns={
     "timestamp": "Timestamp",
     "image_name": "Image name",
     "quality_result": "Quality result",
-    "camera2_confidence": "Camera 2 confidence",
+    "camera2_confidence": "Camera 1 confidence",
     "component_prediction": "LH/RH prediction",
-    "camera1_confidence": "Camera 1 confidence",
-    "camera2_inference_time_ms": "Camera 2 inference (ms)",
-    "camera1_inference_time_ms": "Camera 1 inference (ms)",
+    "camera1_confidence": "Camera 2 confidence",
+    "camera2_inference_time_ms": "Camera 1 inference (ms)",
+    "camera1_inference_time_ms": "Camera 2 inference (ms)",
     "final_status": "Final status",
     "inspection_source": "Source",
     "batch_id": "Batch ID",
     "verification_status": "Verification",
 })[[
     "Inspection ID", "Timestamp", "Image name", "Source", "Batch ID",
-    "Quality result", "Camera 2 confidence", "LH/RH prediction", "Camera 1 confidence",
-    "Camera 2 inference (ms)", "Camera 1 inference (ms)", "Final status", "Verification",
+    "Quality result", "Camera 1 confidence", "LH/RH prediction", "Camera 2 confidence",
+    "Camera 1 inference (ms)", "Camera 2 inference (ms)", "Final status", "Verification",
 ]]
 if history.empty:
     st.info("No inspection records match the selected filters. This view contains no demonstration data.", icon="ℹ️")
@@ -208,8 +209,8 @@ st.dataframe(
     history, use_container_width=True, hide_index=True,
     column_config={
         "Timestamp": st.column_config.DatetimeColumn("Timestamp", format="YYYY-MM-DD HH:mm:ss"),
-        "Camera 2 confidence": st.column_config.NumberColumn("Camera 2 confidence", format="percent"),
         "Camera 1 confidence": st.column_config.NumberColumn("Camera 1 confidence", format="percent"),
+        "Camera 2 confidence": st.column_config.NumberColumn("Camera 2 confidence", format="percent"),
         "Camera 1 inference (ms)": st.column_config.NumberColumn("Camera 1 inference (ms)", format="%.1f ms"),
         "Camera 2 inference (ms)": st.column_config.NumberColumn("Camera 2 inference (ms)", format="%.1f ms"),
     },
@@ -220,11 +221,14 @@ camera1_count = int(filtered_records["camera1_inspected"].fillna(False).sum())
 camera2_count = int(filtered_records["camera2_inspected"].fillna(False).sum())
 monitor_columns = st.columns(4)
 monitor_items = [
-    ("Camera 1 · LH/RH station", f"{camera1_count} station visits in the filtered records.", "RECORDED" if camera1_count else "NO DATA"),
-    ("Camera 2 · quality station", f"{camera2_count} station visits in the filtered records.", "RECORDED" if camera2_count else "NO DATA"),
+    ("Camera 1 · quality station", f"{camera1_count} station visits in the filtered records.", "RECORDED" if camera1_count else "NO DATA"),
+    ("Camera 2 · LH/RH station", f"{camera2_count} station visits in the filtered records.", "RECORDED" if camera2_count else "NO DATA"),
     ("LH/RH model", component_model_status(), "AVAILABLE" if component_model_status().startswith("Available") else "MISSING"),
     ("OK/NOT OK model", quality_model_status(), "PENDING" if "pending" in quality_model_status().lower() else "AVAILABLE"),
 ]
 for column, (title, detail, status) in zip(monitor_columns, monitor_items):
     with column:
         render_monitor_card(title, detail, status)
+
+st.markdown('<div class="section-label">Model performance &amp; evaluation</div>', unsafe_allow_html=True)
+render_quality_evaluation()

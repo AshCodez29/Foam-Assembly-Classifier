@@ -1,4 +1,4 @@
-"""Camera 2 quality-inspection frontend with safe pending-model behavior."""
+"""Camera 1 quality-inspection frontend with explicit operating thresholds."""
 
 from __future__ import annotations
 
@@ -17,14 +17,20 @@ from inspection.database import (
     update_quality_result,
 )
 from quality.service import (
+    BALANCED_THRESHOLD,
+    HIGH_DEFECT_DETECTION_THRESHOLD,
+    decide_quality,
+    initial_threshold_preset,
     QualityInferenceError,
     QualityModelPending,
     QualityPrediction,
+    custom_threshold,
     minimum_quality_confidence,
     predict_quality,
     quality_model_status,
 )
 from ui.components import render_header, render_placeholder, render_status
+from ui.workflow import render_inspection_workflow
 
 
 SUPPORTED_FORMATS = {"JPEG", "PNG", "BMP", "WEBP"}
@@ -58,6 +64,7 @@ def _new_inspection(
     image_source: str,
     environment: str,
     identity: str,
+    threshold: float,
     batch_id: str | None = None,
 ) -> dict[str, object]:
     """Create or retrieve a stable session record for the current input item."""
@@ -75,6 +82,10 @@ def _new_inspection(
             "inspection_environment": environment,
             "quality_result": None,
             "confidence": None,
+            "decision": None,
+            "ok_probability": None,
+            "not_ok_probability": None,
+            "threshold": threshold,
             "inference_time_ms": None,
             "final_status": "HOLD",
             "model_status": quality_model_status(),
@@ -95,9 +106,13 @@ def _new_inspection(
         record["error"] = validation_error
     else:
         record["error"] = None
+        # Allow operators to change the operating threshold without re-running
+        # a cached inference; the model probabilities remain the source result.
+        if record.get("not_ok_probability") is not None:
+            record.update(_decision_from_probability(float(record["not_ok_probability"]), threshold))
         if record.get("quality_result") is None:
             try:
-                prediction = predict_quality(preview)
+                prediction = predict_quality(preview, threshold=threshold)
                 record.update(_apply_prediction(prediction))
             except QualityModelPending as exc:
                 record["model_status"] = quality_model_status()
@@ -121,7 +136,7 @@ def _new_inspection(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
-            camera_station="Camera 2",
+            camera_station="Camera 1",
         )
         record["image_reference"] = saved["image_reference"]
         update_quality_result(
@@ -129,6 +144,12 @@ def _new_inspection(
             prediction=str(record["quality_result"]) if record.get("quality_result") else None,
             confidence=float(record["confidence"]) if record.get("confidence") is not None else None,
             inference_time_ms=float(record["inference_time_ms"]) if record.get("inference_time_ms") is not None else None,
+            ok_probability=float(record["ok_probability"]) if record.get("ok_probability") is not None else None,
+            not_ok_probability=float(record["not_ok_probability"]) if record.get("not_ok_probability") is not None else None,
+            threshold=float(record["threshold"]) if record.get("threshold") is not None else None,
+            decision=str(record["decision"]) if record.get("decision") else None,
+            min_confidence=minimum_quality_confidence(),
+            model_version=str(record["model_version"]) if record.get("model_version") else None,
             reason=str(record["error"]) if record.get("error") else None,
         )
         record.pop("database_error", None)
@@ -157,14 +178,30 @@ def _apply_prediction(prediction: QualityPrediction) -> dict[str, object]:
             "model_status": "Error",
             "error": "The quality model returned an invalid result.",
         }
-    final_status = "HOLD" if confidence < minimum_quality_confidence() else ("REJECT" if result == "NOT OK" else "PROCEED")
+    final_status = {"ACCEPT": "PROCEED", "REJECT": "REJECT"}.get(prediction.decision, "HOLD")
     return {
         "quality_result": result,
         "confidence": confidence,
+        "decision": prediction.decision,
+        "ok_probability": prediction.ok_probability,
+        "not_ok_probability": prediction.not_ok_probability,
+        "threshold": prediction.threshold,
+        "model_version": prediction.model_version,
         "inference_time_ms": inference_time,
         "final_status": final_status,
         "model_status": "Ready",
         "error": None,
+    }
+
+
+def _decision_from_probability(probability: float, threshold: float) -> dict[str, object]:
+    result, decision, confidence = decide_quality(probability, threshold=threshold)
+    return {
+        "quality_result": result,
+        "decision": decision,
+        "confidence": confidence,
+        "threshold": threshold,
+        "final_status": {"ACCEPT": "PROCEED", "REJECT": "REJECT"}.get(decision, "HOLD"),
     }
 
 
@@ -184,6 +221,10 @@ def _proceed_to_classification(record: dict[str, object]) -> None:
         "inspection_environment": record["inspection_environment"],
         "batch_id": record.get("batch_id"),
         "quality_result": record["quality_result"],
+        "quality_decision": record.get("decision"),
+        "quality_ok_probability": record.get("ok_probability"),
+        "quality_not_ok_probability": record.get("not_ok_probability"),
+        "quality_threshold": record.get("threshold"),
         "confidence": record["confidence"],
         "inference_time_ms": record.get("inference_time_ms"),
     }
@@ -212,8 +253,10 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
 
             st.markdown("**Quality result**")
             result = record.get("quality_result")
-            if result == "NOT OK":
+            if result == "NOT OK" and record.get("decision") == "REJECT":
                 st.error("REJECT · NOT OK", icon="⛔")
+            elif result == "NOT OK":
+                st.warning("NOT OK prediction · HOLD for manual review", icon="⚠️")
             elif result == "OK" and status_label == "PROCEED":
                 st.success("OK · eligible to proceed", icon="✅")
             elif result == "OK":
@@ -225,7 +268,13 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
             inference_time = record.get("inference_time_ms")
             metric_cols[0].metric("Confidence", f"{confidence:.1%}" if confidence is not None else "—")
             metric_cols[1].metric("Inference time", f"{inference_time:.1f} ms" if inference_time is not None else "—")
-            st.caption(f"Quality model: {record.get('model_status', 'Pending Integration')}")
+            if record.get("ok_probability") is not None:
+                st.caption(
+                    f"P(OK) {float(record['ok_probability']):.1%} · "
+                    f"P(NOT OK) {float(record['not_ok_probability']):.1%} · "
+                    f"NOT OK threshold {float(record['threshold']):.2%}"
+                )
+            st.caption(f"Camera 1 · quality model: {record.get('model_status', 'Pending Integration')}")
             if record.get("validation_error"):
                 st.error(str(record["validation_error"]))
             elif record.get("error"):
@@ -236,9 +285,9 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
         can_proceed = (
             preview is not None
             and record.get("quality_result") == "OK"
+            and record.get("decision") == "ACCEPT"
             and record.get("final_status") == "PROCEED"
             and record.get("confidence") is not None
-            and float(record["confidence"]) >= minimum_quality_confidence()
         )
         if st.button(
             "Proceed to Component Classification",
@@ -251,21 +300,41 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
 
 
 render_header(
-    "Camera station 02",
+    "Camera station 01",
     "Quality Inspection",
     "Validate foam-part quality before sending an accepted component to classification.",
-    "PENDING INTEGRATION",
-    "pending",
+    "CHECKPOINT FOUND" if "checkpoint found" in quality_model_status().lower() else "MODEL UNAVAILABLE",
+    "ready" if "checkpoint found" in quality_model_status().lower() else "neutral",
 )
 st.info(
-    "The OK / NOT OK model has not been trained or connected. No quality predictions are generated; each image remains on HOLD until a valid model result exists.",
-    icon="ℹ️",
+    "ResNet18 OK / NOT OK checkpoint loaded from the configured project path. The supplied evaluation is preliminary proof-of-concept only; validate this operating point on representative production data before release.",
+    icon="⚠️",
 )
+render_inspection_workflow("quality", quality_state="Ready · decision pending", component_state="Waiting for quality ACCEPT")
+
+threshold_col, confidence_col = st.columns([1, 1])
+with threshold_col:
+    threshold_preset = st.selectbox(
+        "Quality operating threshold",
+        ["Balanced / Default", "High Defect Detection", "Custom"],
+        index=["Balanced / Default", "High Defect Detection", "Custom"].index(initial_threshold_preset()),
+        key="quality_threshold_preset",
+        help="Lower NOT OK thresholds can catch more defects while increasing false rejections.",
+    )
+    if threshold_preset == "Balanced / Default":
+        active_threshold = BALANCED_THRESHOLD
+    elif threshold_preset == "High Defect Detection":
+        active_threshold = HIGH_DEFECT_DETECTION_THRESHOLD
+    else:
+        active_threshold = st.slider("Custom NOT OK threshold", 0.0, 1.0, custom_threshold(), 0.001, key="quality_custom_threshold_widget")
+with confidence_col:
+    st.metric("Manual review confidence floor", f"{minimum_quality_confidence():.0%}")
+    st.caption("Predictions below this confidence are held for manual review.")
 
 input_col, context_col = st.columns([1.4, .8], gap="large")
 with input_col:
     with st.container(border=True):
-        st.markdown("**Image acquisition · Camera 2**")
+        st.markdown("**Image acquisition · Camera 1**")
         input_mode = st.radio(
             "Input selection",
             ["Single image upload", "Batch image upload", "Camera capture"],
@@ -301,22 +370,22 @@ with input_col:
             for index, uploaded in enumerate(uploaded_files or []):
                 payloads.append((uploaded.name, uploaded.getvalue(), index))
         else:
-            camera_capture = st.camera_input("Capture a Camera 2 image", key="quality_camera_capture")
+            camera_capture = st.camera_input("Capture a Camera 1 image", key="quality_camera_capture")
             if camera_capture is not None:
                 payloads.append(("camera-capture.jpg", camera_capture.getvalue(), 0))
 
 with context_col:
     with st.container(border=True):
         st.markdown("**Inspection panel**")
-        st.write("Camera 2 status", "Image received" if payloads else "Awaiting image")
-        st.write("Quality model status", "Pending Integration")
-        st.write("Minimum confidence", f"{minimum_quality_confidence():.0%}")
+        st.write("Camera 1 status", "Image received" if payloads else "Awaiting image")
+        st.write("Quality model status", quality_model_status())
+        st.write("NOT OK threshold", f"{active_threshold:.2%}")
         st.caption("Inspection records and image references are saved to the local SQLite store. Uploads are tagged Test by default; select Production only for intended production inspection.")
 
 if not payloads:
     render_placeholder(
         "Ready for image input",
-        "Upload a supported image or capture a Camera 2 still. Results remain pending until the quality model is connected.",
+        "Upload a supported image or capture a Camera 1 still. The configured ResNet18 checkpoint will evaluate the image.",
         200,
     )
 else:
@@ -332,10 +401,10 @@ else:
         image_source = {
             "Single image upload": "Single image upload",
             "Batch image upload": "Batch image upload",
-            "Camera capture": "Camera 2 camera capture",
+            "Camera capture": "Camera 1 camera capture",
         }[input_mode]
         identity = _record_identity(image_source, file_name, payload, position, inspection_environment)
-        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity, batch_id)
+        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity, active_threshold, batch_id)
         preview, _, validation_error = _decode_image(payload)
         if validation_error:
             preview = None

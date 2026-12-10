@@ -1,4 +1,4 @@
-"""SQLite persistence for the shared Camera 2 / Camera 1 inspection workflow."""
+"""SQLite persistence for the shared quality / component inspection workflow."""
 
 from __future__ import annotations
 
@@ -63,6 +63,17 @@ def initialize_database() -> None:
         camera1_component_prediction TEXT,
         camera1_confidence REAL,
         camera1_inference_time_ms REAL,
+        quality_prediction TEXT,
+        quality_confidence REAL,
+        quality_inference_time_ms REAL,
+        quality_ok_probability REAL,
+        quality_not_ok_probability REAL,
+        quality_threshold REAL,
+        quality_decision TEXT,
+        quality_min_confidence REAL,
+        component_prediction TEXT,
+        component_confidence REAL,
+        component_inference_time_ms REAL,
         camera1_inspected INTEGER NOT NULL DEFAULT 0 CHECK (camera1_inspected IN (0,1)),
         camera2_inspected INTEGER NOT NULL DEFAULT 0 CHECK (camera2_inspected IN (0,1)),
         ground_truth_quality TEXT,
@@ -85,10 +96,24 @@ def initialize_database() -> None:
         with _connect() as connection:
             connection.executescript(schema)
             existing_columns = {row["name"] for row in connection.execute("PRAGMA table_info(inspections)")}
-            if "camera1_inspected" not in existing_columns:
-                connection.execute("ALTER TABLE inspections ADD COLUMN camera1_inspected INTEGER NOT NULL DEFAULT 0")
-            if "camera2_inspected" not in existing_columns:
-                connection.execute("ALTER TABLE inspections ADD COLUMN camera2_inspected INTEGER NOT NULL DEFAULT 0")
+            migrations = {
+                "camera1_inspected": "INTEGER NOT NULL DEFAULT 0",
+                "camera2_inspected": "INTEGER NOT NULL DEFAULT 0",
+                "quality_prediction": "TEXT",
+                "quality_confidence": "REAL",
+                "quality_inference_time_ms": "REAL",
+                "quality_ok_probability": "REAL",
+                "quality_not_ok_probability": "REAL",
+                "quality_threshold": "REAL",
+                "quality_decision": "TEXT",
+                "quality_min_confidence": "REAL",
+                "component_prediction": "TEXT",
+                "component_confidence": "REAL",
+                "component_inference_time_ms": "REAL",
+            }
+            for column, column_type in migrations.items():
+                if column not in existing_columns:
+                    connection.execute(f"ALTER TABLE inspections ADD COLUMN {column} {column_type}")
             connection.execute(
                 """UPDATE inspections SET camera1_inspected=1
                 WHERE camera1_component_prediction IS NOT NULL OR camera1_inference_time_ms IS NOT NULL"""
@@ -245,27 +270,24 @@ def _threshold(variable: str, default: float) -> float:
 def _final_state(
     quality: str | None,
     component: str | None,
-    quality_confidence: float | None,
+    quality_decision: str | None,
     component_confidence: float | None,
 ) -> tuple[str, str | None]:
     quality_value = (quality or "").strip().upper()
+    decision = (quality_decision or "").strip().upper()
     component_value = (component or "").strip().upper()
-    quality_threshold = _threshold("QUALITY_MIN_CONFIDENCE", 0.80)
     component_threshold = _threshold("LH_RH_MIN_CONFIDENCE", 0.70)
-    quality_valid = quality_confidence is not None and quality_confidence >= quality_threshold
     component_valid = component_confidence is not None and component_confidence >= component_threshold
-    if quality_value == "NOT OK" and quality_valid:
-        return "REJECT", "Camera 2 quality result is NOT OK."
-    if quality_value == "NOT OK" and not quality_valid:
-        return "HOLD", "Camera 2 NOT OK result is below its confidence threshold."
-    if quality_value != "OK" or not quality_valid:
-        if quality_value == "OK":
-            return "HOLD", "Camera 2 OK result is below its confidence threshold."
-        return "HOLD", "Camera 2 quality result is pending or missing."
+    if decision == "REJECT" or (not decision and quality_value == "NOT OK"):
+        return "REJECT", "Camera 1 quality result is NOT OK."
+    if decision != "ACCEPT" and not (not decision and quality_value == "OK"):
+        return "HOLD", "Camera 1 quality result is pending or requires review."
+    if decision == "ACCEPT" and quality_value != "OK":
+        return "HOLD", "Camera 1 quality decision is inconsistent."
     if component_value not in {"LH", "RH"} or not component_valid:
         if component_value in {"LH", "RH"}:
-            return "HOLD", "Camera 1 classification is below its confidence threshold."
-        return "HOLD", "Camera 1 classification is pending, uncertain, or missing."
+            return "HOLD", "Camera 2 classification is below its confidence threshold."
+        return "HOLD", "Camera 2 classification is pending, uncertain, or missing."
     return "PROCEED", None
 
 
@@ -287,22 +309,38 @@ def update_quality_result(
     prediction: str | None,
     confidence: float | None = None,
     inference_time_ms: float | None = None,
+    ok_probability: float | None = None,
+    not_ok_probability: float | None = None,
+    threshold: float | None = None,
+    decision: str | None = None,
+    min_confidence: float | None = None,
     model_version: str | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Persist Camera 2 output and recompute the final decision conservatively."""
+    """Persist Camera 1 quality output and recompute the final decision conservatively."""
     current = get_inspection(inspection_id)
     if current is None:
         raise InspectionDatabaseError(f"Inspection does not exist: {inspection_id}")
     result = prediction.strip().upper() if prediction else None
     if result not in {None, "OK", "NOT OK"}:
-        raise InspectionDatabaseError("Camera 2 prediction must be OK, NOT OK, or None.")
+        raise InspectionDatabaseError("Camera 1 prediction must be OK, NOT OK, or None.")
     _validate_measurements(confidence, inference_time_ms)
+    decision_value = decision.strip().upper() if decision else None
+    if decision_value not in {None, "ACCEPT", "REJECT", "MANUAL REVIEW"}:
+        raise InspectionDatabaseError("Quality decision must be ACCEPT, REJECT, MANUAL REVIEW, or None.")
+    _validate_measurements(ok_probability, None)
+    _validate_measurements(not_ok_probability, None)
+    _validate_measurements(threshold, None)
+    _validate_measurements(min_confidence, None)
+    if (ok_probability is None) != (not_ok_probability is None):
+        raise InspectionDatabaseError("Both quality class probabilities must be provided together.")
+    if ok_probability is not None and abs(ok_probability + float(not_ok_probability) - 1.0) > 0.01:
+        raise InspectionDatabaseError("Quality class probabilities must sum to one.")
     status, default_reason = _final_state(
         result,
-        current.get("camera1_component_prediction"),
-        confidence,
-        current.get("camera1_confidence"),
+        current.get("component_prediction") or current.get("camera1_component_prediction"),
+        decision_value,
+        current.get("component_confidence") if current.get("component_confidence") is not None else current.get("camera1_confidence"),
     )
     final_reason = reason if reason is not None else default_reason
     if status == "REJECT" and reason is None:
@@ -313,9 +351,14 @@ def update_quality_result(
         with _connect() as connection:
             connection.execute(
                 """UPDATE inspections SET camera2_quality_prediction=?,camera2_confidence=?,
-                camera2_inference_time_ms=?,quality_model_version=COALESCE(?,quality_model_version),
+                camera2_inference_time_ms=?,quality_prediction=?,quality_confidence=?,
+                quality_inference_time_ms=?,quality_ok_probability=?,quality_not_ok_probability=?,
+                quality_threshold=?,quality_decision=?,quality_min_confidence=?,
+                camera1_inspected=1,quality_model_version=COALESCE(?,quality_model_version),
                 final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
-                (result, confidence, inference_time_ms, model_version, status, final_reason,
+                (result, confidence, inference_time_ms, result, confidence, inference_time_ms,
+                 ok_probability, not_ok_probability, threshold, decision_value, min_confidence,
+                 model_version, status, final_reason,
                  datetime.now(timezone.utc).isoformat(timespec="seconds"), inspection_id),
             )
     except sqlite3.Error as exc:
@@ -332,16 +375,16 @@ def update_component_result(
     model_version: str | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Persist Camera 1 output on the existing inspection and recompute status."""
+    """Persist Camera 2 output on the existing inspection and recompute status."""
     current = get_inspection(inspection_id)
     if current is None:
         raise InspectionDatabaseError(f"Inspection does not exist: {inspection_id}")
     result = prediction.strip().upper() if prediction and prediction.strip().upper() in {"LH", "RH"} else None
     _validate_measurements(confidence, inference_time_ms)
     status, default_reason = _final_state(
-        current.get("camera2_quality_prediction"),
+        current.get("quality_prediction") or current.get("camera2_quality_prediction"),
         result,
-        current.get("camera2_confidence"),
+        current.get("quality_decision"),
         confidence,
     )
     final_reason = reason if reason is not None else default_reason
@@ -351,9 +394,12 @@ def update_component_result(
         with _connect() as connection:
             connection.execute(
                 """UPDATE inspections SET camera1_component_prediction=?,camera1_confidence=?,
-                camera1_inference_time_ms=?,component_model_version=COALESCE(?,component_model_version),
+                camera1_inference_time_ms=?,component_prediction=?,component_confidence=?,
+                component_inference_time_ms=?,camera2_inspected=1,
+                component_model_version=COALESCE(?,component_model_version),
                 final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
-                (result, confidence, inference_time_ms, model_version, status, final_reason,
+                (result, confidence, inference_time_ms, result, confidence, inference_time_ms,
+                 model_version, status, final_reason,
                  datetime.now(timezone.utc).isoformat(timespec="seconds"), inspection_id),
             )
     except sqlite3.Error as exc:
