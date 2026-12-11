@@ -54,29 +54,35 @@ Camera capture uses Streamlit's [`st.camera_input`](https://docs.streamlit.io/de
 
 ## Project structure
 
+The organized model folders expose the current assets through relative links; source model files, datasets, application imports, and runtime inspection data remain at their existing locations. This avoids copying checkpoint files or migrating the SQLite history while the structured paths stay browsable.
+
 ```text
-app.py                                Streamlit dashboard
-model/
-  classifier.py                       Cached YOLOv8 loading and PIL inference
-  component_service.py                 Camera 2 inference service and confidence threshold
-inspection/
-  image_io.py                          Safe Pillow decoding for dashboard inputs
-  database.py                          Shared SQLite records and external image references
-  analytics_data.py                    Database-backed analytics data and filters
-quality/
-  config.py                             Quality-model path and threshold configuration
-  model_loader.py                       Cached, metadata-validated ResNet18 checkpoint loader
-  inference.py                          Separate preprocessing/inference/decision service
-  evaluation.py                         Supplied preliminary evaluation summary
-ui/workflow.py                          Reusable inspection-line status graphic
+01_MODEL_1_QUALITY_INSPECTION/
+  dataset/splits/{train,val,test}/      Links to the supplied train/valid/test export
+  model/weights/                        Link to foam_okng_resnet18.pt
+  model/model_config.json               Verified inference metadata and thresholds
+  evaluation/notebooks/                 Links to the original notebooks
+  metrics/, results/, predictions/      Documented destinations; no fabricated outputs
+02_MODEL_2_COMPONENT_CLASSIFICATION/
+  dataset/raw/{LH,RH}/                  Links to the current source-image folders
+  dataset/splits/{train,val,test}/      Links to the existing split dataset
+  model/weights/{best,last}.pt          Links to runs/foam_rh_lh/weights/
+  model/model_config.yaml               Class and confidence configuration
+  scripts/                              Links to existing utility scripts
+03_SHARED_SYSTEM/
+  dashboard/                            Links to app.py, pages, ui, and model packages
+  inspection_workflow/inspection/       Link to SQLite data-access package
+  data/                                  Link to existing data/ to preserve history
+  config/, integration/, logs/          Shared settings and future integration areas
+app.py                                  Stable Streamlit entry point
+inspection/, model/, pages/, quality/, ui/  Existing import paths retained
+data/                                   Existing SQLite history and image references
+Foam_Defect_Classification.v1i.folder/  Original quality checkpoint and dataset export
+runs/foam_rh_lh/weights/                Original LH/RH checkpoints
 requirements.txt                       Dashboard/runtime dependencies
-runs/foam_rh_lh/weights/best.pt         Existing trained checkpoint
-dataset/                               Existing train/validation/test images
-train_classifier.py                    Existing training/evaluation script
-prepare_dataset.py                     Existing dataset preparation script
 ```
 
-Training and dataset-preparation scripts are listed for project context; they are not needed to run the dashboard. Do not run them as part of dashboard startup.
+The root-level source folders remain canonical for application imports and existing scripts. The new model/system folders are relative-link views of those assets. Training and dataset-preparation scripts are not needed to run the dashboard and were not executed during this reorganization.
 
 ## History and data handling
 

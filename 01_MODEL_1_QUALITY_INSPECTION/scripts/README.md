@@ -1,0 +1,1 @@
+Training, evaluation, and prediction scripts have not been added to this model folder. Existing notebooks are linked under `evaluation/notebooks`. Do not run training or dataset-generation code as part of dashboard startup.

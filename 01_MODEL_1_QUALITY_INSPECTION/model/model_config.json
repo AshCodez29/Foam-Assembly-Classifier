@@ -1,0 +1,19 @@
+{
+  "architecture": "torchvision ResNet18",
+  "output": "single logit interpreted as P(NOT OK)",
+  "classes": {
+    "0": "OK",
+    "1": "NOT OK"
+  },
+  "image_size_height_width": [288, 224],
+  "normalization": {
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "checkpoint_threshold": 0.03968770243227482,
+  "dashboard_default_threshold": 0.5,
+  "dashboard_high_defect_threshold": 0.0397,
+  "dashboard_minimum_confidence": 0.6,
+  "checkpoint_alias": "model/weights/foam_okng_resnet18.pt",
+  "original_checkpoint": "Foam_Defect_Classification.v1i.folder/foam_okng_resnet18.pt"
+}

@@ -1,0 +1,10 @@
+architecture: YOLOv8 classification
+task: classify
+classes:
+  0: LH
+  1: RH
+weights_alias: model/weights/best.pt
+original_best_weights: runs/foam_rh_lh/weights/best.pt
+original_last_weights: runs/foam_rh_lh/weights/last.pt
+minimum_confidence_environment_variable: LH_RH_MIN_CONFIDENCE
+default_minimum_confidence: 0.70

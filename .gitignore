@@ -1,3 +1,17 @@
 # Runtime inspection data contains user images and local SQLite records.
 data/inspections.sqlite3*
 data/inspection_images/
+
+# Generated structured-view outputs (keep folder documentation)
+01_MODEL_1_QUALITY_INSPECTION/predictions/**
+!01_MODEL_1_QUALITY_INSPECTION/predictions/README.md
+!01_MODEL_1_QUALITY_INSPECTION/predictions/**/.gitkeep
+02_MODEL_2_COMPONENT_CLASSIFICATION/predictions/**
+!02_MODEL_2_COMPONENT_CLASSIFICATION/predictions/README.md
+!02_MODEL_2_COMPONENT_CLASSIFICATION/predictions/**/.gitkeep
+03_SHARED_SYSTEM/logs/*
+!03_SHARED_SYSTEM/logs/README.md
+
+# Python runtime files
+__pycache__/
+*.py[cod]

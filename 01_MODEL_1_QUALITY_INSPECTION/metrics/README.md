@@ -1,0 +1,1 @@
+Evaluation values currently appear in Admin Analytics and are sourced from the supplied proof-of-concept report. No new metric files are claimed or generated here. Populate this folder only with measured, traceable evaluation artifacts.
