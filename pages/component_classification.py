@@ -1,4 +1,4 @@
-"""Camera 2 component classification using the existing LH/RH checkpoint."""
+"""Camera 1 component classification using the existing LH/RH checkpoint."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from model.component_service import (
     ClassificationError,
     component_model_status,
     component_model_version,
-    configured_weights_path,
     minimum_component_confidence,
     predict_component,
 )
@@ -140,7 +139,7 @@ def _inspect(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
-            camera_station="Camera 2",
+            camera_station="Camera 1",
         )
         record["image_reference"] = saved["image_reference"]
         effective_quality = quality if quality is not None else saved.get("quality_prediction") or saved.get("camera2_quality_prediction")
@@ -235,11 +234,11 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
     left, right = st.columns([1.05, 1], gap="large")
     with left:
         with st.container(border=True):
-            st.markdown("**Camera 2 input**")
+            st.markdown("**Camera 1 input**")
             if image is not None:
-                st.image(image, caption=f"{name} · {image.width} × {image.height}", use_container_width=True)
+                st.image(image, caption=f"{name} · {image.width} × {image.height}", width="stretch")
             else:
-                st.warning(str(record.get("error") or "Preview unavailable."))
+                st.error(str(record.get("error") or "Preview unavailable."))
             st.caption(f"Source: {record.get('image_source', '—')} · {record.get('inspection_environment', 'Test')}")
     with right:
         with st.container(border=True):
@@ -247,7 +246,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
             st.caption(f"Inspection ID · `{record.get('inspection_id', '—')}`")
             st.caption(f"Timestamp · {record.get('timestamp', '—')}")
             quality = record.get("quality_result")
-            st.write("Camera 1 quality result", f"{quality or 'Pending / not available'} · {record.get('quality_decision') or 'HOLD'}")
+            st.write("Camera 2 quality result", f"{quality or 'Pending / not available'} · {record.get('quality_decision') or 'HOLD'}")
             st.write("Model status", record.get("model_status", "Pending"))
             _class_text(class_name)
             conf = record.get("confidence")
@@ -259,9 +258,9 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
             if status == "PROCEED":
                 st.success("PROCEED · Both inspections are valid.")
             elif status == "REJECT":
-                st.error("REJECT · Camera 1 quality result is NOT OK.")
+                st.error("REJECT · Camera 2 quality result is NOT OK.")
             else:
-                st.warning("HOLD · A quality pass and valid LH/RH result are required.")
+                st.markdown('<div class="hold-state">HOLD · A quality pass and valid LH/RH result are required.</div>', unsafe_allow_html=True)
             if record.get("error"):
                 st.caption(str(record["error"]))
             if record.get("database_error"):
@@ -269,18 +268,14 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
 
 
 render_header(
-    "Camera station 02",
+    "Camera station 01",
     "Component Classification",
     "Classify accepted foam components with the existing LH / RH vision model.",
     "CHECKPOINT FOUND" if component_model_status().startswith("Available") else "MODEL UNAVAILABLE",
-    "pending" if component_model_status().startswith("Available") else "neutral",
+    "ready" if component_model_status().startswith("Available") else "neutral",
 )
 
-weights_path = configured_weights_path()
-st.caption(
-    f"Checkpoint: `{weights_path}` · confidence threshold: {minimum_component_confidence():.0%} "
-    "(configure with `LH_RH_MIN_CONFIDENCE`)."
-)
+st.caption(f"LH/RH classifier · Camera 1 · minimum confidence {minimum_component_confidence():.0%}")
 
 handoff = st.session_state.get("active_quality_inspection")
 render_inspection_workflow(
@@ -293,7 +288,7 @@ if isinstance(handoff, dict) and handoff.get("image_bytes"):
     options.insert(0, "Page 2 handoff")
 
 with st.container(border=True):
-    st.markdown("**Image acquisition · Camera 2**")
+    st.markdown("**Image acquisition · Camera 1**")
     mode = st.radio("Input source", options, horizontal=True, key="component_input_mode")
     environment = st.radio(
         "Inspection environment", ["Test", "Production"], horizontal=True, index=0,
@@ -303,7 +298,7 @@ with st.container(border=True):
     if mode == "Page 2 handoff" and isinstance(handoff, dict):
         inputs.append({
             "payload": handoff.get("image_bytes"),
-            "name": handoff.get("image_name", "Camera 2 image"),
+            "name": handoff.get("image_name", "Camera 1 image"),
             "source": str(handoff.get("image_source", "Page 2 handoff")),
             "quality": handoff.get("quality_result"),
             "quality_decision": handoff.get("quality_decision"),
@@ -323,9 +318,9 @@ with st.container(border=True):
         for index, item in enumerate(uploads or []):
             inputs.append({"payload": item.getvalue(), "name": item.name, "source": "Batch image upload", "quality": None, "environment": environment, "slot": index})
     else:
-        captured = st.camera_input("Capture a Camera 2 image", key="component_camera_capture")
+        captured = st.camera_input("Capture a Camera 1 image", key="component_camera_capture")
         if captured:
-            inputs.append({"payload": captured.getvalue(), "name": "camera-capture.jpg", "source": "Camera 2 camera capture", "quality": None, "environment": environment})
+            inputs.append({"payload": captured.getvalue(), "name": "camera-capture.jpg", "source": "Camera 1 camera capture", "quality": None, "environment": environment})
 
 if not inputs:
     render_placeholder(
@@ -384,7 +379,7 @@ else:
                 }
                 for row in records
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 

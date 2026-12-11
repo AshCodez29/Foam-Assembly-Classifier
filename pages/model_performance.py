@@ -41,14 +41,10 @@ render_header(
     "Model assurance",
     "Model Performance & Evaluation",
     "Quantitative evaluation of the automotive foam inspection and orientation classification models.",
-    "PRELIMINARY",
-    "pending",
+    "POC EVALUATION",
+    "neutral",
 )
-st.warning(
-    "PRELIMINARY PROOF-OF-CONCEPT EVALUATION — SELF-GENERATED DATASET. "
-    "These results demonstrate preliminary model feasibility. Industrial performance must be validated using representative production data supplied by the industry partner.",
-    icon="⚠️",
-)
+st.caption("PRELIMINARY PROOF-OF-CONCEPT · self-generated data · industrial validation pending")
 
 model1 = _model1_data()
 model2 = _model2_data()
@@ -85,14 +81,12 @@ with overview_tab:
         st.write("Architecture", model1["architecture"])
         st.write("Framework", model1["framework"])
         st.write("Evaluation", model1["evaluation_method"])
-        st.caption("40 images total. Cross-validation and pooled out-of-fold metrics are presented separately below.")
     with right, st.container(border=True):
         st.markdown("**Model 2 · LH/RH Component Classification**")
         st.write("Task", model2["task"])
         st.write("Architecture", model2["architecture"])
         st.write("Framework", model2["framework"])
         st.write("Evaluation", model2["evaluation_method"])
-        st.caption("The saved test evaluation covers 12 held-out images. Do not compare it as an equivalent methodology to Model 1 cross-validation.")
 
     st.markdown("**Industrial inspection sequence**")
     flow = st.columns([1, .35, 1, .35, 1, .35, 1])
@@ -104,7 +98,6 @@ with overview_tab:
     flow[5].markdown("<div style='text-align:center;padding-top:1.8rem;color:#7c8cff;font-size:1.5rem'>→</div>", unsafe_allow_html=True)
     flow[6].metric("Line decision", "PROCEED / HOLD", "Mechanical sorting is not connected")
 
-    st.caption("Method sources: task-supplied grouped-CV and threshold summaries for Model 1; Test.txt, the saved confusion-matrix image, training results.csv, and current split folders for Model 2.")
 
 with quality_tab:
     st.subheader("Model 1 · Foam Quality Inspection")
@@ -117,7 +110,6 @@ with quality_tab:
     cards[2].metric("NOT_OK recall", f"{balanced['recall']:.1%}")
     cards[3].metric("Pooled OOF ROC-AUC", f"{pooled['ROC-AUC']:.3f}")
     cards[4].metric("Pooled OOF PR-AUC", f"{pooled['PR-AUC']:.3f}")
-    st.caption("The first three cards are derived from the supplied threshold-0.50 pooled out-of-fold confusion counts. AUC cards are pooled out-of-fold summaries.")
 
     st.markdown("**Threshold confusion matrices · pooled out-of-fold counts**")
     matrix_cols = st.columns(2, gap="large")
@@ -127,7 +119,7 @@ with quality_tab:
             st.markdown(f"**{item['name']} · NOT_OK threshold {threshold:g}**")
             st.altair_chart(
                 confusion_heatmap(item["confusion_matrix_actual_rows_predicted_columns"], matrix1_labels, "Actual class × predicted class"),
-                use_container_width=True,
+                width="stretch",
             )
             metrics = item["derived_metrics"]
             st.caption(
@@ -135,35 +127,32 @@ with quality_tab:
                 f"OK recall {metrics['ok_recall']:.1%} · accuracy {metrics['accuracy']:.1%}"
             )
     if artifact_path(model1.get("original_confusion_matrix_image")) is None:
-        st.info("No original Model 1 confusion-matrix image is present. The heatmaps above are recreated from the task-supplied numerical pooled out-of-fold counts.", icon="ℹ️")
+        st.caption("Original Model 1 matrix image unavailable · interactive heatmaps use supplied pooled out-of-fold counts.")
 
     chart_left, chart_right = st.columns(2, gap="large")
     with chart_left, st.container(border=True):
         st.markdown("**Repeated grouped-CV metrics · mean ± standard deviation**")
-        st.altair_chart(repeated_cv_chart(model1["repeated_grouped_cv"]), use_container_width=True)
-        st.caption("Three repeated grouped evaluation runs. These means are distinct from pooled out-of-fold metrics and threshold counts.")
+        st.altair_chart(repeated_cv_chart(model1["repeated_grouped_cv"]), width="stretch")
     with chart_right, st.container(border=True):
         st.markdown("**Operating threshold comparison**")
-        st.altair_chart(threshold_comparison_chart(model1_thresholds), use_container_width=True)
-        st.caption("Reducing the NOT_OK threshold catches more defects, while increasing false rejections of OK parts.")
+        st.altair_chart(threshold_comparison_chart(model1_thresholds), width="stretch")
 
     st.markdown("**Dataset distribution**")
     if model1_split_counts:
         actual_total = sum(sum(split.values()) for split in model1_split_counts.values())
         if actual_total != model1["dataset_size"]:
-            st.warning(f"The checked-in task summary lists {model1['dataset_size']} images, while the current folders contain {actual_total}. The chart uses the files currently present.")
+            st.caption(f"Dataset count differs from the supplied summary ({model1['dataset_size']}): current split folders contain {actual_total} images.")
         dataset_col, balance_col = st.columns([1.3, 1], gap="large")
         with dataset_col, st.container(border=True):
-            st.altair_chart(dataset_distribution_chart(model1_split_counts, model1["classes"]), use_container_width=True)
+            st.altair_chart(dataset_distribution_chart(model1_split_counts, model1["classes"]), width="stretch")
         with balance_col, st.container(border=True):
             st.markdown("**Observed split counts**")
-            st.dataframe(pd.DataFrame([{"Split": split.title(), **counts, "Total": sum(counts.values())} for split, counts in model1_split_counts.items()]), hide_index=True, use_container_width=True)
+            st.dataframe(pd.DataFrame([{"Split": split.title(), **counts, "Total": sum(counts.values())} for split, counts in model1_split_counts.items()]), hide_index=True, width="stretch")
     else:
         render_placeholder("Dataset unavailable", "Model 1 split folders were not found at the configured project path.")
 
     st.markdown("**Score-dependent curves**")
-    st.info("ROC and precision-recall curve points are unavailable because prediction-level scores and labels were not supplied. AUC summaries are shown above; no curves are synthesized from those summary values.", icon="ℹ️")
-    st.caption("PRELIMINARY PROOF-OF-CONCEPT · self-generated 40-image dataset · not industrial validation.")
+    st.caption("ROC and precision-recall curves · Not available without prediction-level scores and labels.")
 
 with component_tab:
     st.subheader("Model 2 · LH/RH Component Classification")
@@ -181,52 +170,47 @@ with component_tab:
     with original_col, st.container(border=True):
         st.markdown("**Original saved YOLOv8 confusion matrix**")
         if matrix_path:
-            st.image(str(matrix_path), caption="Original saved output · Test.txt records the test split and 12 evaluated images.", use_container_width=True)
+            st.image(str(matrix_path), caption="Original saved output · Test.txt records the test split and 12 evaluated images.", width="stretch")
         else:
-            st.info("Original confusion-matrix image is unavailable.", icon="ℹ️")
+            st.caption("Original confusion-matrix image · Not available.")
     with recreated_col, st.container(border=True):
         st.markdown("**Interactive confusion matrix · counts read from original image**")
-        st.altair_chart(confusion_heatmap(matrix2, model2["confusion_matrix_class_order"], "Actual class × predicted class"), use_container_width=True)
-        st.caption("The original YOLO image labels true class on x and predicted class on y; this chart presents actual rows and predicted columns.")
+        st.altair_chart(confusion_heatmap(matrix2, model2["confusion_matrix_class_order"], "Actual class × predicted class"), width="stretch")
 
     st.markdown("**Per-class performance**")
     perf_col, table_col = st.columns([1.15, 1], gap="large")
     with perf_col, st.container(border=True):
-        st.altair_chart(per_class_metric_chart(model2_metrics["per_class"]), use_container_width=True)
+        st.altair_chart(per_class_metric_chart(model2_metrics["per_class"]), width="stretch")
     with table_col, st.container(border=True):
         rows = [{"Class": name, **values} for name, values in model2_metrics["per_class"].items()]
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, column_config={
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
             "precision": st.column_config.NumberColumn("Precision", format="%.1%"),
             "recall": st.column_config.NumberColumn("Recall", format="%.1%"),
             "f1": st.column_config.NumberColumn("F1-score", format="%.1%"),
             "support": st.column_config.NumberColumn("Test support", format="%d"),
         })
-    st.caption("Per-class precision, recall, and F1 are calculated from the saved 2×2 test confusion matrix; they are not read from a separate classification report.")
 
     st.markdown("**Dataset and training history**")
     if model2_split_counts:
         actual_total = sum(sum(split.values()) for split in model2_split_counts.values())
         st.write(f"Current split folders contain {actual_total} images: train {sum(model2_split_counts.get('train', {}).values())}, validation {sum(model2_split_counts.get('val', {}).values())}, test {sum(model2_split_counts.get('test', {}).values())}.")
-        st.altair_chart(dataset_distribution_chart(model2_split_counts, model2["classes"]), use_container_width=True)
-    aug = model2["augmentation_documented"]
-    st.caption(f"Documented augmentation: rotations ±{aug['degrees']}°, translation {aug['translate']}, scale {aug['scale']}, HSV saturation {aug['hsv_s']}, brightness {aug['hsv_v']}; horizontal and vertical flips disabled. Mirrored LH/RH pairs were grouped into the same split per the dataset-preparation script.")
+        st.altair_chart(dataset_distribution_chart(model2_split_counts, model2["classes"]), width="stretch")
     if not model2_history.empty and {"epoch", "train/loss", "val/loss"}.issubset(model2_history.columns):
         left, right = st.columns(2, gap="large")
         with left, st.container(border=True):
             st.markdown("**Training and validation loss**")
-            st.altair_chart(training_history_chart(model2_history, metric="loss"), use_container_width=True)
+            st.altair_chart(training_history_chart(model2_history, metric="loss"), width="stretch")
         if "metrics/accuracy_top1" in model2_history:
             with right, st.container(border=True):
                 st.markdown("**Validation top-1 accuracy by epoch**")
-                st.altair_chart(training_history_chart(model2_history, metric="accuracy"), use_container_width=True)
-                st.caption("Epoch history is validation data, not test accuracy. The test card above uses the separate held-out evaluation.")
+                st.altair_chart(training_history_chart(model2_history, metric="accuracy"), width="stretch")
     else:
-        st.info("Training history is unavailable.", icon="ℹ️")
+        st.caption("Training history · Not available.")
 
     st.markdown("**Error and confidence analysis**")
     off_diagonal = sum(matrix2[row][col] for row in range(2) for col in range(2) if row != col)
-    st.info(f"The saved test matrix contains {off_diagonal} incorrect prediction. Per-image test filenames and confidence scores are not available, so the earlier reported LH example cannot be confirmed or illustrated here.", icon="ℹ️")
-    st.info("ROC-AUC, PR-AUC, prediction-confidence distribution, and per-image error details are not available without saved prediction scores and labels.", icon="ℹ️")
+    st.caption(f"Held-out test errors · {off_diagonal}. Per-image filenames and confidence scores are not available.")
+    st.caption("ROC-AUC, PR-AUC, confidence distribution, and per-image error details · Not available without prediction-level scores and labels.")
 
 with comparison_tab:
     st.subheader("Comparative Model Analysis")
@@ -247,8 +231,8 @@ with comparison_tab:
         ("ROC-AUC / PR-AUC", f"{model1['pooled_out_of_fold']['ROC-AUC']:.3f} / {model1['pooled_out_of_fold']['PR-AUC']:.3f} · pooled OOF", "Not available · no score-level test output"),
     ]
     compare = pd.DataFrame(compare_rows, columns=["Parameter", "Model 1 · Quality", "Model 2 · LH/RH"])
-    st.dataframe(compare, hide_index=True, use_container_width=True)
-    st.warning("This table is descriptive, not a head-to-head benchmark: Model 1 values use grouped cross-validation / pooled out-of-fold data, while Model 2 values use one 12-image held-out test split.", icon="⚠️")
+    st.dataframe(compare, hide_index=True, width="stretch")
+    st.caption("Comparative figures use different evaluation methods: Model 1 grouped cross-validation / pooled OOF; Model 2 one 12-image held-out test split.")
 
     st.markdown("**Role in the industrial pipeline**")
     role_cols = st.columns(2, gap="large")
@@ -266,4 +250,4 @@ with comparison_tab:
         "- Model 2 split sizes are counted from the current image folders; training curves use the saved `runs/foam_rh_lh/results.csv`.\n"
         "- No score-level labels are available to reconstruct ROC/PR curves or confidence distributions."
     )
-    st.error("These results demonstrate preliminary model feasibility. Industrial performance must be validated using representative production data supplied by the industry partner.")
+    st.caption("These results demonstrate preliminary model feasibility. Industrial performance must be validated using representative production data supplied by the industry partner.")

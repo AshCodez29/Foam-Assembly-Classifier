@@ -1,4 +1,4 @@
-"""Camera 1 quality-inspection frontend with explicit operating thresholds."""
+"""Camera 2 quality-inspection frontend with explicit operating thresholds."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def _new_inspection(
             source_category=environment,
             image_bytes=payload,
             batch_id=batch_id,
-            camera_station="Camera 1",
+            camera_station="Camera 2",
         )
         record["image_reference"] = saved["image_reference"]
         update_quality_result(
@@ -238,9 +238,9 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
             st.markdown("**Image preview**")
             if preview is not None:
                 width, height = record["image_dimensions"]
-                st.image(preview, caption=f"{record['image_name']} · {width} × {height}", use_container_width=True)
+                st.image(preview, caption=f"{record['image_name']} · {width} × {height}", width="stretch")
             else:
-                st.warning(f"{record['image_name']}: {record.get('validation_error')}")
+                st.error(f"{record['image_name']}: {record.get('validation_error')}")
         with detail_col:
             st.markdown("**Inspection details**")
             st.write("Inspection ID", f"`{record['inspection_id']}`")
@@ -255,11 +255,11 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
             if result == "NOT OK" and record.get("decision") == "REJECT":
                 st.error("REJECT · NOT OK", icon="⛔")
             elif result == "NOT OK":
-                st.warning("NOT OK prediction · HOLD for manual review", icon="⚠️")
+                render_status("HOLD · Manual review", "neutral")
             elif result == "OK" and status_label == "PROCEED":
                 st.success("OK · eligible to proceed", icon="✅")
             elif result == "OK":
-                st.warning("OK prediction held for review", icon="⚠️")
+                render_status("HOLD · Review required", "neutral")
             else:
                 st.markdown("### Pending")
             metric_cols = st.columns(2)
@@ -273,11 +273,11 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
                     f"P(NOT OK) {float(record['not_ok_probability']):.1%} · "
                     f"NOT OK threshold {float(record['threshold']):.2%}"
                 )
-            st.caption(f"Camera 1 · quality model: {record.get('model_status', 'Pending Integration')}")
+            st.caption(f"Camera 2 · quality model: {record.get('model_status', 'Pending Integration')}")
             if record.get("validation_error"):
                 st.error(str(record["validation_error"]))
             elif record.get("error"):
-                st.info(str(record["error"]), icon="ℹ️")
+                st.caption(str(record["error"]))
             if record.get("database_error"):
                 st.error(f"Inspection record was not saved: {record['database_error']}")
 
@@ -293,22 +293,19 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
             type="primary",
             disabled=not can_proceed,
             key=f"proceed_{record['inspection_id']}",
-            use_container_width=True,
+            width="stretch",
         ):
             _proceed_to_classification(record)
 
 
 render_header(
-    "Camera station 01",
+    "Camera station 02",
     "Quality Inspection",
     "Validate foam-part quality before sending an accepted component to classification.",
     "CHECKPOINT FOUND" if "checkpoint found" in quality_model_status().lower() else "MODEL UNAVAILABLE",
     "ready" if "checkpoint found" in quality_model_status().lower() else "neutral",
 )
-st.info(
-    "ResNet18 OK / NOT OK checkpoint loaded from the configured project path. The supplied evaluation is preliminary proof-of-concept only; validate this operating point on representative production data before release.",
-    icon="⚠️",
-)
+st.caption("ResNet18 quality classifier · Camera 2 · preliminary proof-of-concept evaluation")
 render_inspection_workflow("quality", quality_state="Ready · decision pending", component_state="Waiting for quality ACCEPT")
 
 threshold_col, confidence_col = st.columns([1, 1])
@@ -328,12 +325,12 @@ with threshold_col:
         active_threshold = st.slider("Custom NOT OK threshold", 0.0, 1.0, custom_threshold(), 0.001, key="quality_custom_threshold_widget")
 with confidence_col:
     st.metric("Manual review confidence floor", f"{minimum_quality_confidence():.0%}")
-    st.caption("Predictions below this confidence are held for manual review.")
+    st.caption("Lower confidence results are held for manual review.")
 
 input_col, context_col = st.columns([1.4, .8], gap="large")
 with input_col:
     with st.container(border=True):
-        st.markdown("**Image acquisition · Camera 1**")
+        st.markdown("**Image acquisition · Camera 2**")
         input_mode = st.radio(
             "Input selection",
             ["Single image upload", "Batch image upload", "Camera capture"],
@@ -369,14 +366,14 @@ with input_col:
             for index, uploaded in enumerate(uploaded_files or []):
                 payloads.append((uploaded.name, uploaded.getvalue(), index))
         else:
-            camera_capture = st.camera_input("Capture a Camera 1 image", key="quality_camera_capture")
+            camera_capture = st.camera_input("Capture a Camera 2 image", key="quality_camera_capture")
             if camera_capture is not None:
                 payloads.append(("camera-capture.jpg", camera_capture.getvalue(), 0))
 
 with context_col:
     with st.container(border=True):
         st.markdown("**Inspection panel**")
-        st.write("Camera 1 status", "Image received" if payloads else "Awaiting image")
+        st.write("Camera 2 status", "Image received" if payloads else "Awaiting image")
         st.write("Quality model status", quality_model_status())
         st.write("NOT OK threshold", f"{active_threshold:.2%}")
         st.caption("Inspection records and image references are saved to the local SQLite store. Uploads are tagged Test by default; select Production only for intended production inspection.")
@@ -384,7 +381,7 @@ with context_col:
 if not payloads:
     render_placeholder(
         "Ready for image input",
-        "Upload a supported image or capture a Camera 1 still. The configured ResNet18 checkpoint will evaluate the image.",
+        "Upload a supported image or capture a Camera 2 still. The configured ResNet18 checkpoint will evaluate the image.",
         200,
     )
 else:
@@ -400,7 +397,7 @@ else:
         image_source = {
             "Single image upload": "Single image upload",
             "Batch image upload": "Batch image upload",
-            "Camera capture": "Camera 1 camera capture",
+            "Camera capture": "Camera 2 camera capture",
         }[input_mode]
         identity = _record_identity(image_source, file_name, payload, position, inspection_environment)
         record = _new_inspection(payload, file_name, image_source, inspection_environment, identity, active_threshold, batch_id)

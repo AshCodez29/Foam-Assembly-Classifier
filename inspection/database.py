@@ -354,7 +354,7 @@ def update_quality_result(
                 camera2_inference_time_ms=?,quality_prediction=?,quality_confidence=?,
                 quality_inference_time_ms=?,quality_ok_probability=?,quality_not_ok_probability=?,
                 quality_threshold=?,quality_decision=?,quality_min_confidence=?,
-                camera1_inspected=1,quality_model_version=COALESCE(?,quality_model_version),
+                camera2_inspected=1,quality_model_version=COALESCE(?,quality_model_version),
                 final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
                 (result, confidence, inference_time_ms, result, confidence, inference_time_ms,
                  ok_probability, not_ok_probability, threshold, decision_value, min_confidence,
@@ -395,7 +395,7 @@ def update_component_result(
             connection.execute(
                 """UPDATE inspections SET camera1_component_prediction=?,camera1_confidence=?,
                 camera1_inference_time_ms=?,component_prediction=?,component_confidence=?,
-                component_inference_time_ms=?,camera2_inspected=1,
+                component_inference_time_ms=?,camera1_inspected=1,
                 component_model_version=COALESCE(?,component_model_version),
                 final_status=?,reason=?,updated_at=? WHERE inspection_id=?""",
                 (result, confidence, inference_time_ms, result, confidence, inference_time_ms,

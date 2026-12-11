@@ -16,6 +16,11 @@ def render_status(label: str, tone: str = "ready") -> None:
 
 def render_sidebar() -> None:
     """Render brand, system state, and navigation context in the sidebar."""
+    from model.component_service import component_model_status
+    from quality.service import quality_model_status
+
+    quality_ready = quality_model_status().startswith("Checkpoint found")
+    component_ready = component_model_status().startswith("Available")
     with st.sidebar:
         st.markdown(
             '<div class="app-brand"><div class="brand-mark">◈</div><div>'
@@ -24,24 +29,22 @@ def render_sidebar() -> None:
             unsafe_allow_html=True,
         )
         st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown('<div class="side-label">System status</div>', unsafe_allow_html=True)
+        st.markdown('<div class="side-label">Model status</div>', unsafe_allow_html=True)
         st.markdown(
-            '<div class="side-status"><span class="side-indicator ready"></span>Interface available<br>'
-            '<span class="side-indicator pending"></span>Quality model pending</div>',
+            '<div class="side-status">'
+            f'<span class="side-indicator {"ready" if component_ready else "pending"}"></span>Camera 1 · LH / RH {"available" if component_ready else "pending"}<br>'
+            f'<span class="side-indicator {"ready" if quality_ready else "pending"}"></span>Camera 2 · Quality {"available" if quality_ready else "pending"}'
+            '</div>',
             unsafe_allow_html=True,
         )
         st.divider()
-        st.caption("Camera stations · 01 / 02")
 
 
 def render_topbar(page_title: str) -> None:
     """Render the compact breadcrumb and utility row used across pages."""
     st.markdown(
-        '<div class="dashboard-topbar"><div class="breadcrumb">Operations '
-        f'<span>›</span><strong>{page_title}</strong></div>'
-        '<div class="topbar-tools"><span class="topbar-search">⌕ &nbsp; Search inspections</span>'
-        '<span class="topbar-icon" aria-label="Notifications unavailable">◉</span>'
-        '<span class="topbar-avatar" aria-label="Inspection operator">•</span></div></div>',
+        '<div class="dashboard-topbar"><div class="breadcrumb">FOAM VISION '
+        f'<span>›</span><strong>{page_title}</strong></div></div>',
         unsafe_allow_html=True,
     )
 

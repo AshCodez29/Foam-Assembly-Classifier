@@ -46,8 +46,8 @@ def load_inspection_records() -> pd.DataFrame:
     for row in rows:
         # Generic columns represent current stations; legacy aliases retain
         # rows created before the station order was clarified.
-        camera1_time = row.get("quality_inference_time_ms") if row.get("quality_inference_time_ms") is not None else row.get("camera2_inference_time_ms")
-        camera2_time = row.get("component_inference_time_ms") if row.get("component_inference_time_ms") is not None else row.get("camera1_inference_time_ms")
+        camera1_time = row.get("component_inference_time_ms") if row.get("component_inference_time_ms") is not None else row.get("camera1_inference_time_ms")
+        camera2_time = row.get("quality_inference_time_ms") if row.get("quality_inference_time_ms") is not None else row.get("camera2_inference_time_ms")
         times = [float(value) for value in (camera1_time, camera2_time) if value is not None]
         component_prediction = row.get("component_prediction") or row.get("camera1_component_prediction")
         quality_prediction = row.get("quality_prediction") or row.get("camera2_quality_prediction")
@@ -68,8 +68,8 @@ def load_inspection_records() -> pd.DataFrame:
             "inference_time_ms": sum(times) / len(times) if times else None,
             "camera1_inference_time_ms": camera1_time,
             "camera2_inference_time_ms": camera2_time,
-            "camera1_confidence": row.get("quality_confidence") if row.get("quality_confidence") is not None else row.get("camera2_confidence"),
-            "camera2_confidence": row.get("component_confidence") if row.get("component_confidence") is not None else row.get("camera1_confidence"),
+            "camera1_confidence": row.get("component_confidence") if row.get("component_confidence") is not None else row.get("camera1_confidence"),
+            "camera2_confidence": row.get("quality_confidence") if row.get("quality_confidence") is not None else row.get("camera2_confidence"),
             "final_status": row.get("final_status"),
             "camera": "Camera 1" if camera1_inspected else ("Camera 2" if camera2_inspected else None),
             "camera1_inspected": camera1_inspected,

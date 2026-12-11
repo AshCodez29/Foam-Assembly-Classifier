@@ -133,7 +133,7 @@ def render_chart_card(
         if records.empty or not available:
             render_placeholder("No inspection data", empty_message, height)
         else:
-            st.altair_chart(chart_builder(), use_container_width=True)
+            st.altair_chart(chart_builder(), width="stretch")
 
 
 def render_monitor_card(title: str, detail: str, status: str = "PENDING") -> None:

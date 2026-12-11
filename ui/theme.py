@@ -71,12 +71,13 @@ def apply_theme() -> None:
             color: #d0d0d7; background: #15161b; font: 650 .72rem/1 sans-serif;
         }
         .status-dot { width: .48rem; height: .48rem; border-radius: 50%; background: var(--green); }
-        .status-dot.pending { background: var(--amber); }
+        .status-dot.pending { background: #8490a0; }
         .status-dot.neutral { background: #7c8b98; }
+        .hold-state { margin:.7rem 0; padding:.65rem .8rem; border:1px solid #343844; border-radius:9px; background:#15171c; color:#c8cbd3; font-size:.88rem; }
         .side-label { color: #777984; font: 700 .66rem/1.2 sans-serif; letter-spacing: .13em; text-transform: uppercase; }
         .side-status { color: #c2ced7; font: 550 .8rem/1.5 sans-serif; }
         .side-indicator { display: inline-block; width: .46rem; height: .46rem; margin: 0 .48rem .02rem .05rem; border-radius: 50%; background: var(--green); }
-        .side-indicator.pending { background: var(--amber); }
+        .side-indicator.pending { background: #8490a0; }
         .placeholder-panel {
             display: grid; place-content: center; min-height: 210px; padding: 1.5rem;
             border: 1px solid var(--border); border-radius: 14px; text-align: center;

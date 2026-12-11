@@ -8,9 +8,9 @@ import streamlit as st
 def render_inspection_workflow(active: str, *, quality_state: str = "Pending", component_state: str = "Pending") -> None:
     """Show process order without implying that pending hardware is connected."""
     steps = [
-        ("01", "Image intake", "Camera 1", "ready"),
-        ("02", "Quality check", f"Camera 1 · {quality_state}", "active" if active == "quality" else ("ready" if quality_state == "ACCEPT" else "pending")),
-        ("03", "LH / RH classify", f"Camera 2 · {component_state}", "active" if active == "component" else ("ready" if component_state in {"LH", "RH"} else "pending")),
+        ("01", "Image intake", "Camera 2", "ready"),
+        ("02", "Quality check", f"Camera 2 · {quality_state}", "active" if active == "quality" else ("ready" if quality_state == "ACCEPT" else "pending")),
+        ("03", "LH / RH classify", f"Camera 1 · {component_state}", "active" if active == "component" else ("ready" if component_state in {"LH", "RH"} else "pending")),
         ("04", "Mechanical sort", "Hardware pending", "pending"),
     ]
     cols = st.columns(len(steps))
