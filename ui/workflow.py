@@ -6,12 +6,13 @@ import streamlit as st
 
 
 def render_inspection_workflow(active: str, *, quality_state: str = "Pending", component_state: str = "Pending") -> None:
-    """Show process order without implying that pending hardware is connected."""
+    """Show component identity through final record and hardware state."""
     steps = [
-        ("01", "Image intake", "Camera 2", "ready"),
+        ("01", "Component ID", "Manual / generated", "active" if active == "quality" else "ready"),
         ("02", "Quality check", f"Camera 2 · {quality_state}", "active" if active == "quality" else ("ready" if quality_state == "ACCEPT" else "pending")),
         ("03", "LH / RH classify", f"Camera 1 · {component_state}", "active" if active == "component" else ("ready" if component_state in {"LH", "RH"} else "pending")),
-        ("04", "Mechanical sort", "Hardware pending", "pending"),
+        ("04", "Mechanical sort", "Not connected", "pending"),
+        ("05", "Final record", "SQLite traceability", "ready"),
     ]
     cols = st.columns(len(steps))
     for col, (number, title, detail, state) in zip(cols, steps):

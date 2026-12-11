@@ -79,6 +79,8 @@ with st.container(border=True):
         selected_batch = st.selectbox("Batch ID", ["All batches", *batch_values], key="analytics_batch")
     with filter_row_two[2]:
         selected_period = st.segmented_control("Trend interval", ["Daily", "Monthly", "Yearly"], default="Monthly", key="analytics_period")
+    with filter_row_two[3]:
+        selected_component_id = st.text_input("Component ID", key="analytics_component_id")
 
 normalized_date_range: tuple[date, ...]
 if isinstance(selected_date_range, tuple):
@@ -94,6 +96,7 @@ filter_args = {
     "quality_result": selected_quality,
     "component_prediction": selected_component,
     "batch_id": selected_batch,
+    "component_id": selected_component_id,
 }
 source_totals_records = filter_inspection_records(records, **filter_args, inspection_source="All sources")
 filtered_records = filter_inspection_records(records, **filter_args, inspection_source=selected_source)
@@ -186,6 +189,7 @@ for row in chart_rows:
 st.markdown('<div class="section-label">Inspection history</div>', unsafe_allow_html=True)
 history = filtered_records.rename(columns={
     "inspection_id": "Inspection ID",
+    "component_id": "Component ID",
     "timestamp": "Timestamp",
     "image_name": "Image name",
     "quality_result": "Quality result",
@@ -199,7 +203,7 @@ history = filtered_records.rename(columns={
     "batch_id": "Batch ID",
     "verification_status": "Verification",
 })[[
-    "Inspection ID", "Timestamp", "Image name", "Source", "Batch ID",
+    "Inspection ID", "Component ID", "Timestamp", "Image name", "Source", "Batch ID",
     "Quality result", "Camera 2 confidence", "LH/RH prediction", "Camera 1 confidence",
     "Camera 1 inference (ms)", "Camera 2 inference (ms)", "Final status", "Verification",
 ]]

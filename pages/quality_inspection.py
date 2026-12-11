@@ -11,9 +11,14 @@ import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from inspection.image_io import open_image_bytes
+from inspection.hardware import hardware_status
 from inspection.database import (
     InspectionDatabaseError,
     create_or_update_inspection,
+    ensure_component,
+    find_component_by_barcode,
+    generate_component_id,
+    save_rejection_review,
     update_quality_result,
 )
 from quality.config import BALANCED_THRESHOLD, HIGH_DEFECT_DETECTION_THRESHOLD
@@ -34,6 +39,15 @@ from ui.workflow import render_inspection_workflow
 
 SUPPORTED_FORMATS = {"JPEG", "PNG", "BMP", "WEBP"}
 SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "bmp", "webp"]
+REJECTION_REASONS = {
+    "Q01": "Incorrect positioning",
+    "Q02": "Misalignment",
+    "Q03": "Deformation / abnormal geometry",
+    "Q04": "Visible surface defect",
+    "Q05": "Dimensional deviation",
+    "Q06": "Incorrect component orientation",
+    "Q07": "Other / unidentified defect",
+}
 
 
 def _decode_image(payload: bytes) -> tuple[Image.Image | None, tuple[int, int] | None, str | None]:
@@ -65,6 +79,7 @@ def _new_inspection(
     identity: str,
     threshold: float,
     batch_id: str | None = None,
+    barcode_value: str | None = None,
 ) -> dict[str, object]:
     """Create or retrieve a stable session record for the current input item."""
     identity_to_id: dict[str, str] = st.session_state.setdefault("quality_identity_to_id", {})
@@ -91,11 +106,29 @@ def _new_inspection(
             "error": None,
         }
     record = inspections[inspection_id]
+    component_ids: dict[str, str] = st.session_state.setdefault("quality_component_ids", {})
+    identity_was_assigned = bool(record.get("component_id") or component_ids.get(inspection_id))
     record["image_bytes"] = payload
     record["image_name"] = file_name
     record["image_source"] = image_source
     record["inspection_environment"] = environment
     record["batch_id"] = batch_id
+    component_id = record.get("component_id") or component_ids.get(inspection_id)
+    existing_component = None
+    if not component_id:
+        existing_component = find_component_by_barcode(barcode_value) if barcode_value else None
+        component_id = str(existing_component["component_id"]) if existing_component else generate_component_id()
+        component_ids[inspection_id] = str(component_id)
+    record["component_id"] = str(component_id)
+    if existing_component:
+        record["barcode_value"] = existing_component.get("barcode_value")
+        record["identification_method"] = existing_component.get("identification_method")
+    elif barcode_value:
+        record["barcode_value"] = barcode_value
+        record["identification_method"] = "MANUAL"
+    elif not identity_was_assigned:
+        record["barcode_value"] = None
+        record["identification_method"] = "GENERATED"
 
     preview, dimensions, validation_error = _decode_image(payload)
     record["image_dimensions"] = dimensions
@@ -138,6 +171,15 @@ def _new_inspection(
             camera_station="Camera 2",
         )
         record["image_reference"] = saved["image_reference"]
+        ensure_component(
+            str(component_id),
+            barcode_value=str(record["barcode_value"]) if record.get("barcode_value") else None,
+            identification_method=str(record["identification_method"]),
+            entry_timestamp=str(record["timestamp"]),
+            inspection_id=str(record["inspection_id"]),
+            image_reference=str(saved["image_reference"]),
+            source_category=environment,
+        )
         update_quality_result(
             str(record["inspection_id"]),
             prediction=str(record["quality_result"]) if record.get("quality_result") else None,
@@ -213,6 +255,7 @@ def _proceed_to_classification(record: dict[str, object]) -> None:
     """Transfer the exact validated image and inspection metadata to Page 3."""
     st.session_state["active_quality_inspection"] = {
         "inspection_id": record["inspection_id"],
+        "component_id": record.get("component_id"),
         "timestamp": record["timestamp"],
         "image_name": record["image_name"],
         "image_bytes": record["image_bytes"],
@@ -244,6 +287,8 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
         with detail_col:
             st.markdown("**Inspection details**")
             st.write("Inspection ID", f"`{record['inspection_id']}`")
+            st.write("Component ID", f"`{record.get('component_id', '—')}`")
+            st.write("Identification", f"{str(record.get('identification_method', 'GENERATED')).title()} · hardware scan not connected")
             st.write("Timestamp", str(record["timestamp"]))
             st.write("Image source", f"{record['image_source']} · {record['inspection_environment']}")
             status_label = str(record.get("final_status", "HOLD"))
@@ -280,6 +325,44 @@ def _render_inspection(record: dict[str, object], preview: Image.Image | None) -
                 st.caption(str(record["error"]))
             if record.get("database_error"):
                 st.error(f"Inspection record was not saved: {record['database_error']}")
+
+        if record.get("quality_result") == "NOT OK":
+            st.markdown("**Rejection reason · operator input**")
+            with st.form(f"rejection_review_{record['inspection_id']}"):
+                selected_codes = st.multiselect(
+                    "Applicable reason codes",
+                    options=list(REJECTION_REASONS),
+                    default=record.get("rejection_reason_codes", []),
+                    format_func=lambda code: f"{code} · {REJECTION_REASONS[code]}",
+                    key=f"reason_codes_{record['inspection_id']}",
+                )
+                remarks = st.text_area(
+                    "Operator remarks (optional)", value=str(record.get("operator_remarks") or ""),
+                    key=f"reason_remarks_{record['inspection_id']}",
+                )
+                confirmed = st.checkbox(
+                    "I confirm these reasons after visual review",
+                    value=record.get("rejection_verification_status") == "OPERATOR_CONFIRMED",
+                    disabled=not selected_codes,
+                    key=f"reason_confirmed_{record['inspection_id']}",
+                )
+                submitted = st.form_submit_button("Save rejection review", type="primary", width="stretch")
+            if submitted:
+                try:
+                    review = save_rejection_review(
+                        str(record["component_id"]), str(record["inspection_id"]),
+                        reason_codes=selected_codes, operator_remarks=remarks, confirmed=confirmed,
+                    )
+                    record["rejection_reason_codes"] = review["reason_codes"]
+                    record["operator_remarks"] = review["operator_remarks"]
+                    record["rejection_verification_status"] = review["verification_status"]
+                except InspectionDatabaseError as exc:
+                    st.error(f"Could not save rejection review: {exc}")
+            review_status = str(record.get("rejection_verification_status", "PENDING_VERIFICATION"))
+            render_status(
+                "Operator confirmed" if review_status == "OPERATOR_CONFIRMED" else "Reason verification pending",
+                "ready" if review_status == "OPERATOR_CONFIRMED" else "neutral",
+            )
 
         can_proceed = (
             preview is not None
@@ -337,6 +420,14 @@ with input_col:
             horizontal=True,
             key="quality_input_mode",
         )
+        barcode_value = None
+        st.markdown("**Component identification**")
+        if input_mode != "Batch image upload":
+            barcode_value = st.text_input(
+                "Manufacturing ID / barcode / QR value (optional)",
+                key="quality_manufacturing_id",
+                help="Prototype manual entry. Scanner and proximity sensor signals are not connected.",
+            ).strip() or None
         inspection_environment = st.radio(
             "Inspection environment",
             ["Test", "Production"],
@@ -374,6 +465,10 @@ with context_col:
     with st.container(border=True):
         st.markdown("**Inspection panel**")
         st.write("Camera 2 status", "Image received" if payloads else "Awaiting image")
+        st.write("Component identity", "Manual ID received" if barcode_value else "Generated at image intake")
+        connected = hardware_status()
+        st.write("Barcode / QR reader", connected.barcode_scanner)
+        st.write("Proximity sensor", connected.proximity_sensor)
         st.write("Quality model status", quality_model_status())
         st.write("NOT OK threshold", f"{active_threshold:.2%}")
         st.caption("Inspection records and image references are saved to the local SQLite store. Uploads are tagged Test by default; select Production only for intended production inspection.")
@@ -400,7 +495,10 @@ else:
             "Camera capture": "Camera 2 camera capture",
         }[input_mode]
         identity = _record_identity(image_source, file_name, payload, position, inspection_environment)
-        record = _new_inspection(payload, file_name, image_source, inspection_environment, identity, active_threshold, batch_id)
+        record = _new_inspection(
+            payload, file_name, image_source, inspection_environment, identity, active_threshold,
+            batch_id, barcode_value if input_mode != "Batch image upload" else None,
+        )
         preview, _, validation_error = _decode_image(payload)
         if validation_error:
             preview = None

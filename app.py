@@ -20,6 +20,7 @@ apply_theme()
 pages = {
     "Operations": [
         st.Page("pages/admin_analytics.py", title="Admin Analytics", icon="📊", default=True),
+        st.Page("pages/component_traceability.py", title="Component Traceability", icon="🏷️"),
         st.Page("pages/quality_inspection.py", title="Quality Inspection", icon="🔎"),
         st.Page("pages/component_classification.py", title="Component Classification", icon="↔️"),
     ],

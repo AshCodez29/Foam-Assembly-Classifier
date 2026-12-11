@@ -10,7 +10,13 @@ import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from inspection.image_io import open_image_bytes
-from inspection.database import InspectionDatabaseError, create_or_update_inspection, update_component_result
+from inspection.database import (
+    InspectionDatabaseError,
+    create_or_update_inspection,
+    ensure_component,
+    generate_component_id,
+    update_component_result,
+)
 from model.component_service import (
     ClassificationError,
     component_model_status,
@@ -81,6 +87,7 @@ def _inspect(
     quality_decision: object = None,
     quality_confidence: object = None,
     quality_inference_time_ms: object = None,
+    component_id: str | None = None,
     inspection_id: str | None = None,
     timestamp: str | None = None,
     environment: str = "Test",
@@ -101,6 +108,7 @@ def _inspect(
     if record is None:
         record = {
             "inspection_id": record_id,
+            "component_id": component_id or generate_component_id(),
             "timestamp": timestamp or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "image_name": name,
             "image_source": source,
@@ -128,6 +136,7 @@ def _inspect(
         "quality_confidence": quality_confidence,
         "image_bytes": payload,
         "batch_id": batch_id,
+        "component_id": component_id or record.get("component_id"),
     })
 
     try:
@@ -142,6 +151,13 @@ def _inspect(
             camera_station="Camera 1",
         )
         record["image_reference"] = saved["image_reference"]
+        ensure_component(
+            str(record["component_id"]), barcode_value=None,
+            identification_method="GENERATED", entry_timestamp=str(record["timestamp"]),
+            inspection_id=record_id, image_reference=str(saved["image_reference"]),
+            camera_station="Camera 1",
+            source_category=environment,
+        )
         effective_quality = quality if quality is not None else saved.get("quality_prediction") or saved.get("camera2_quality_prediction")
         record["quality_result"] = effective_quality
         record["quality_decision"] = quality_decision if quality_decision is not None else saved.get("quality_decision")
@@ -244,6 +260,7 @@ def _render_record(record: dict[str, object], image: Image.Image | None) -> None
         with st.container(border=True):
             st.markdown("**Inspection result**")
             st.caption(f"Inspection ID · `{record.get('inspection_id', '—')}`")
+            st.caption(f"Component ID · `{record.get('component_id', '—')}`")
             st.caption(f"Timestamp · {record.get('timestamp', '—')}")
             quality = record.get("quality_result")
             st.write("Camera 2 quality result", f"{quality or 'Pending / not available'} · {record.get('quality_decision') or 'HOLD'}")
@@ -305,6 +322,7 @@ with st.container(border=True):
             "quality_confidence": handoff.get("confidence"),
             "quality_inference_time_ms": handoff.get("inference_time_ms"),
             "id": handoff.get("inspection_id"),
+            "component_id": handoff.get("component_id"),
             "timestamp": handoff.get("timestamp"),
             "environment": handoff.get("inspection_environment", environment),
             "batch_id": handoff.get("batch_id"),
@@ -350,6 +368,7 @@ else:
             quality_decision=item.get("quality_decision"),
             quality_confidence=item.get("quality_confidence"),
             quality_inference_time_ms=item.get("quality_inference_time_ms"),
+            component_id=str(item["component_id"]) if item.get("component_id") else None,
             inspection_id=str(item["id"]) if item.get("id") else None,
             timestamp=str(item["timestamp"]) if item.get("timestamp") else None,
             environment=str(item.get("environment", environment)),
@@ -370,6 +389,7 @@ else:
             [
                 {
                     "Inspection ID": row["inspection_id"],
+                    "Component ID": row["component_id"],
                     "Filename": row["image_name"],
                     "Predicted class": row["prediction"],
                     "Confidence": f"{float(row['confidence']):.1%}" if row.get("confidence") is not None else "—",

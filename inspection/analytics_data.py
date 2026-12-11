@@ -11,6 +11,7 @@ from inspection.database import list_inspections
 
 RECORD_DTYPES: dict[str, str] = {
     "inspection_id": "string",
+    "component_id": "string",
     "timestamp": "datetime64[ns, UTC]",
     "image_name": "string",
     "quality_result": "string",
@@ -60,6 +61,7 @@ def load_inspection_records() -> pd.DataFrame:
         verified_correct = (str(component_prediction).upper() == str(ground_truth).upper()) if has_verified_pair else None
         normalized.append({
             "inspection_id": row.get("inspection_id"),
+            "component_id": row.get("component_id"),
             "timestamp": row.get("timestamp"),
             "image_name": row.get("image_name"),
             "quality_result": quality_prediction,
@@ -97,6 +99,7 @@ def filter_inspection_records(
     component_prediction: str = "All classes",
     batch_id: str = "All batches",
     inspection_source: str = "Production",
+    component_id: str = "",
 ) -> pd.DataFrame:
     """Filter records without changing the source frame or mixing source types."""
     filtered = records.copy()
@@ -116,6 +119,8 @@ def filter_inspection_records(
         mask &= filtered["component_prediction"].eq(component_prediction).fillna(False)
     if batch_id != "All batches":
         mask &= filtered["batch_id"].eq(batch_id).fillna(False)
+    if component_id.strip():
+        mask &= filtered["component_id"].astype("string").str.contains(component_id.strip(), case=False, na=False)
 
     if date_range:
         timestamps = pd.to_datetime(filtered["timestamp"], errors="coerce", utc=True)

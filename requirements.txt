@@ -1,7 +1,8 @@
-streamlit>=1.40
+streamlit>=1.50
 ultralytics>=8.4.192
 Pillow>=10.0
 pandas>=1.5
 altair>=5,<7
+qrcode[pil]>=7.4
 torch>=2.0
 torchvision>=0.15
