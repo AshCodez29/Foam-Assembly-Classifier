@@ -1,0 +1,47 @@
+{
+  "model_name": "Foam Quality Inspection",
+  "task": "Binary image classification",
+  "classes": ["OK", "NOT OK"],
+  "framework": "PyTorch / torchvision",
+  "architecture": "ResNet18 with a dropout and single-logit head",
+  "dataset_size": 40,
+  "dataset_distribution": {
+    "train": {"OK": 12, "NOT_OK": 16},
+    "validation": {"OK": 2, "NOT_OK": 4},
+    "test": {"OK": 2, "NOT_OK": 4}
+  },
+  "evaluation_method": "Three repeated grouped cross-validation runs; pooled out-of-fold summary reported separately.",
+  "repeated_grouped_cv": {
+    "ROC-AUC": {"mean": 0.808, "std": 0.018},
+    "PR-AUC": {"mean": 0.895, "std": 0.014},
+    "NOT_OK Recall": {"mean": 0.625, "std": 0.042},
+    "NOT_OK Precision": {"mean": 0.937, "std": 0.004},
+    "OK Recall": {"mean": 0.938, "std": 0.0},
+    "Accuracy": {"mean": 0.750, "std": 0.025}
+  },
+  "pooled_out_of_fold": {
+    "ROC-AUC": 0.818,
+    "PR-AUC": 0.901
+  },
+  "threshold_evaluations": [
+    {
+      "name": "Balanced / Default",
+      "threshold": 0.5,
+      "matrix_class_order": ["NOT OK", "OK"],
+      "confusion_matrix_actual_rows_predicted_columns": [[15, 9], [1, 15]],
+      "evaluation_source": "Task-supplied pooled out-of-fold threshold counts"
+    },
+    {
+      "name": "High Defect Detection",
+      "threshold": 0.0397,
+      "matrix_class_order": ["NOT OK", "OK"],
+      "confusion_matrix_actual_rows_predicted_columns": [[23, 1], [13, 3]],
+      "selection_note": "Selected to target at least 95% NOT_OK recall on pooled out-of-fold predictions.",
+      "evaluation_source": "Task-supplied pooled out-of-fold threshold counts"
+    }
+  ],
+  "original_confusion_matrix_image": null,
+  "score_level_predictions_available": false,
+  "training_history_available": false,
+  "provenance": "Values and dataset distribution supplied explicitly in the performance-page task."
+}

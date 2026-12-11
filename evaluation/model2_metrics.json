@@ -1,0 +1,38 @@
+{
+  "model_name": "LH/RH Component Classification",
+  "task": "Binary image classification",
+  "classes": ["LH", "RH"],
+  "framework": "Ultralytics YOLOv8 / PyTorch",
+  "architecture": "YOLOv8n classification (30 layers; 1,437,442 parameters)",
+  "dataset_size": 78,
+  "dataset_distribution": {
+    "train": {"LH": 27, "RH": 27},
+    "validation": {"LH": 6, "RH": 6},
+    "test": {"LH": 6, "RH": 6}
+  },
+  "evaluation_method": "Held-out test split; one evaluation recorded in Test.txt.",
+  "test_metrics": {
+    "accuracy": 0.9166666667,
+    "evaluated_images": 12,
+    "correct_predictions": 11
+  },
+  "confusion_matrix_actual_rows_predicted_columns": [[6, 0], [1, 5]],
+  "confusion_matrix_class_order": ["LH", "RH"],
+  "confusion_matrix_original_image": "runs/foam_rh_lh/confusion_matrix.png",
+  "matrix_image_axis_orientation": "Original YOLO image has true classes on the x-axis and predicted classes on the y-axis; numeric matrix above is transposed into actual rows / predicted columns.",
+  "training_history_csv": "runs/foam_rh_lh/results.csv",
+  "training_output_image": "runs/foam_rh_lh/results.png",
+  "training_epochs": 26,
+  "augmentation_documented": {
+    "fliplr": 0.0,
+    "flipud": 0.0,
+    "degrees": 15,
+    "translate": 0.1,
+    "scale": 0.2,
+    "hsv_v": 0.3,
+    "hsv_s": 0.2
+  },
+  "score_level_predictions_available": false,
+  "individual_error_images_available": false,
+  "provenance": "Test accuracy and architecture from Test.txt; class counts from dataset split folders; confusion counts read from the saved YOLO confusion_matrix.png."
+}

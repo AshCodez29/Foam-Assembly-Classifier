@@ -22,7 +22,10 @@ pages = {
         st.Page("pages/admin_analytics.py", title="Admin Analytics", icon="📊", default=True),
         st.Page("pages/quality_inspection.py", title="Quality Inspection", icon="🔎"),
         st.Page("pages/component_classification.py", title="Component Classification", icon="↔️"),
-    ]
+    ],
+    "Model assurance": [
+        st.Page("pages/model_performance.py", title="Model Performance & Evaluation", icon="📈"),
+    ],
 }
 
 current_page = st.navigation(pages, position="sidebar")
